@@ -12,11 +12,22 @@ const router = Router();
 
 router.post("/buyer/items", (req, res) => {
   const { hashName, maxPriceRub, count } = req.body ?? {};
-  if (!hashName || maxPriceRub == null || !count)
-    return res
-      .status(400)
-      .json({ error: "hashName, maxPriceRub, count required" });
-  addItem({ hashName, maxPriceRub: Number(maxPriceRub), count: Number(count) });
+
+  const price = Number(maxPriceRub);
+  const qty = Number(count);
+
+  if (
+    !hashName ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isInteger(qty) ||
+    qty < 1
+  )
+    return res.status(400).json({
+      error: "hashName, maxPriceRub (>0) and integer count (>=1) required",
+    });
+
+  addItem({ hashName, maxPriceRub: price, count: qty });
   res.json({ success: true });
 });
 

@@ -34,6 +34,11 @@ const fmtPrice = (price: number) =>
     maximumFractionDigits: 2,
   }).format(price);
 
+const parsePrice = (raw: string): number | null => {
+  const n = Number(raw.trim().replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
 export default function BuyerPage() {
   const [hashName, setHashName] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
@@ -71,7 +76,12 @@ export default function BuyerPage() {
   const running = status?.running ?? false;
 
   async function onAdd() {
-    if (!hashName.trim() || !maxPrice || !count || adding) return;
+    if (!hashName.trim() || adding) return;
+
+    const price = parsePrice(maxPrice);
+    const qty = Number(count);
+    if (price == null || !qty || qty < 1) return; // мусор или пустое поле — тихо выходим
+
     setAdding(true);
     try {
       await fetch(`${API}/api/buyer/items`, {
@@ -79,8 +89,8 @@ export default function BuyerPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           hashName: hashName.trim(),
-          maxPriceRub: Number(maxPrice),
-          count: Number(count),
+          maxPriceRub: price,
+          count: qty,
         }),
       });
       setHashName("");
@@ -113,14 +123,19 @@ export default function BuyerPage() {
 
   async function onEditSave(name: string) {
     if (saving) return;
+
+    const price = parsePrice(editPrice);
+    const qty = Number(editCount);
+    if (price == null || !qty || qty < 1) return;
+
     setSaving(true);
     try {
       await fetch(`${API}/api/buyer/items/${encodeURIComponent(name)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          maxPriceRub: Number(editPrice),
-          count: Number(editCount),
+          maxPriceRub: price,
+          count: qty,
         }),
       });
       onEditCancel();
