@@ -82,10 +82,17 @@ export default function CasesPage() {
   }
 
   async function refreshBuyPrices() {
+    // один запрос: счётчики всех предметов инвентаря
+    const invRes = await fetch(`${API}/api/cases/inventory-counts`);
+    const { counts }: { counts: Record<string, number> } = await invRes.json();
+
     for (const c of cases) {
+      const count = counts[c.hashName] ?? 0;
+      if (count === 0) continue; // кейсов в инвентаре нет — цену не трогаем
+
       try {
         const res = await fetch(
-          `${API}/api/cases/avg-buy-price?name=${encodeURIComponent(c.hashName)}`,
+          `${API}/api/cases/avg-buy-price?name=${encodeURIComponent(c.hashName)}&limit=${count}`,
         );
         const data = await res.json();
         if (data.avgPrice != null) {
