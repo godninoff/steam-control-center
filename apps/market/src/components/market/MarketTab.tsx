@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 type MarketItem = {
   marketHashName: string;
@@ -23,15 +23,20 @@ export function MarketTab() {
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [onlyCases, setOnlyCases] = useState(false);
 
   const load = useCallback(
-    async (from: number, append: boolean) => {
+    async (
+      from: number,
+      append: boolean,
+      filters: { min: string; max: string },
+    ) => {
       setLoading(true);
       try {
         const params = new URLSearchParams({
           appid: "730",
-          minPrice: applied.min,
-          maxPrice: applied.max,
+          minPrice: filters.min,
+          maxPrice: filters.max,
           limit: String(PAGE_SIZE),
           offset: String(from),
         });
@@ -47,13 +52,20 @@ export function MarketTab() {
         setLoading(false);
       }
     },
-    [applied],
+    [],
   );
 
   function applyFilters() {
-    setApplied({ min: minPrice, max: maxPrice });
-    load(0, false);
+    const filters = { min: minPrice, max: maxPrice };
+    setApplied(filters);
+    load(0, false, filters);
   }
+
+  const visibleItems = useMemo(() => {
+    if (!onlyCases) return items;
+    const containerPattern = /\b(case|capsule|package|graffiti)\b/i;
+    return items.filter((item) => containerPattern.test(item.marketHashName));
+  }, [items, onlyCases]);
 
   return (
     <div className="p-4">
@@ -82,11 +94,20 @@ export function MarketTab() {
         >
           Применить
         </button>
+        <label className="ml-4 flex items-center gap-1 text-sm">
+          <input
+            type="checkbox"
+            checked={onlyCases}
+            onChange={(e) => setOnlyCases(e.target.checked)}
+          />
+          Только кейсы
+        </label>
+
         {loading && <span>Загрузка…</span>}
       </div>
 
       <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
-        {items.map((item) => (
+        {visibleItems.map((item) => (
           <MarketCard key={item.marketHashName} item={item} />
         ))}
       </div>
@@ -100,7 +121,7 @@ export function MarketTab() {
       {loaded && items.length < total && (
         <button
           disabled={loading}
-          onClick={() => load(offset, true)}
+          onClick={() => load(offset, true, applied)}
           className="mt-4 rounded border px-4 py-2"
         >
           Подгрузить ещё {PAGE_SIZE}
@@ -176,7 +197,9 @@ function MarketCard({ item }: { item: MarketItem }) {
         />
       )}
 
-      <div className="mb-1 truncate font-semibold">{item.marketHashName}</div>
+      <div className="mb-1 min-h-10 wrap-break-word font-semibold leading-snug">
+        {item.marketHashName}
+      </div>
 
       <div>Маркет: {item.marketPriceRub.toLocaleString("ru-RU")} ₽</div>
 

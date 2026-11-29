@@ -1,5 +1,11 @@
 import { Fragment, useEffect, useState } from "react";
-import { addCase, loadCases, removeCase, type CaseEntry } from "../lib/cases";
+import {
+  addCase,
+  loadCases,
+  removeCase,
+  setBuyPrice as applyBuyPrice,
+  type CaseEntry,
+} from "../lib/cases";
 
 const API = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
 
@@ -37,7 +43,7 @@ export default function CasesPage() {
   const [prices, setPrices] = useState<Record<string, PriceRow>>({});
   const [title, setTitle] = useState("");
   const [hashName, setHashName] = useState("");
-  const [buyPrice, setBuyPrice] = useState("");
+
   const [loading, setLoading] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [currency, setCurrency] = useState(
@@ -64,6 +70,7 @@ export default function CasesPage() {
         `${API}/api/cases/prices?names=${q}&currency=${currency}${withBook ? "&book=1" : ""}`,
       );
       const data = await res.json();
+      await refreshBuyPrices();
       setPrices(
         Object.fromEntries(
           (data.items as PriceRow[]).map((i) => [i.hashName, i]),
@@ -74,6 +81,24 @@ export default function CasesPage() {
     }
   }
 
+  async function refreshBuyPrices() {
+    for (const c of cases) {
+      try {
+        const res = await fetch(
+          `${API}/api/cases/avg-buy-price?name=${encodeURIComponent(c.hashName)}`,
+        );
+        const data = await res.json();
+        if (data.avgPrice != null) {
+          setCases((prev) =>
+            applyBuyPrice(prev, c.id, data.avgPrice as number),
+          );
+        }
+      } catch {
+        // один кейс не посчитался — идём дальше
+      }
+    }
+  }
+
   useEffect(() => {
     refresh(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,16 +106,9 @@ export default function CasesPage() {
 
   function onAdd() {
     if (!hashName.trim()) return;
-    setCases(
-      addCase(
-        title.trim() || hashName.trim(),
-        hashName.trim(),
-        buyPrice ? Number(buyPrice) : null,
-      ),
-    );
+    setCases(addCase(title.trim() || hashName.trim(), hashName.trim(), null));
     setTitle("");
     setHashName("");
-    setBuyPrice("");
   }
 
   function OrderList({
@@ -197,12 +215,7 @@ export default function CasesPage() {
           value={hashName}
           onChange={(e) => setHashName(e.target.value)}
         />
-        <input
-          placeholder="Цена покупки, ₽"
-          value={buyPrice}
-          onChange={(e) => setBuyPrice(e.target.value)}
-          type="number"
-        />
+
         <select
           value={currency}
           onChange={(e) => {
@@ -237,7 +250,7 @@ export default function CasesPage() {
         <thead>
           <tr>
             <th>Кейс</th>
-            <th>Покупка</th>
+            <th>Средняя цена покупки на market csgo </th>
             <th>Steam</th>
             <th>На руки</th>
             <th></th>

@@ -3,6 +3,7 @@ export type CaseEntry = {
   title: string; // как показывать
   hashName: string; // точный market_hash_name для цен
   buyPrice: number | null;
+  buyPriceUpdatedAt?: number;
 };
 
 const KEY = "cases:list";
@@ -39,4 +40,14 @@ export function removeCase(id: string): CaseEntry[] {
   const list = loadCases().filter((c) => c.id !== id);
   saveCases(list);
   return list;
+}
+
+export function setBuyPrice(
+  cases: CaseEntry[],
+  id: string,
+  buyPrice: number | null,
+): CaseEntry[] {
+  return cases.map((c) =>
+    c.id === id ? { ...c, buyPrice, buyPriceUpdatedAt: Date.now() } : c,
+  );
 }

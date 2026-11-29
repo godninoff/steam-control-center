@@ -1,5 +1,6 @@
 import cors from "cors";
-import dotenv from "dotenv";
+import "dotenv/config";
+
 import express from "express";
 
 import authRouter from "./routes/auth";
@@ -14,8 +15,6 @@ import { startScannerCatalogWorker } from "./services/scanner-catalog-worker";
 import marketItemsRouter from "./routes/market-items";
 import casesRouter from "./routes/cases";
 import marketProxyRouter from "./routes/market-proxy";
-
-dotenv.config();
 
 const app = express();
 

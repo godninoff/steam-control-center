@@ -5,6 +5,11 @@ const router = Router();
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
+const MARKET_API_KEY = process.env.MARKET_API_KEY ?? "";
+const STEAM_ID64 = process.env.STEAM_ID64 ?? "";
+const STEAM_API_KEY = process.env.STEAM_API_KEY ?? "";
+const STEAM_VANITY = process.env.STEAM_VANITY ?? "";
+
 async function getSteamPrice(
   hashName: string,
   currency: string,
@@ -25,7 +30,6 @@ function netOfFee(lowest: string): string | null {
   return `${(parseFloat(m[1]) / 1.15).toFixed(2)} ₽`;
 }
 
-// ——— стакан ордеров: новый name-based роут, без item_nameid
 async function getOrderBook(hashName: string, currency: string) {
   const url = new URL("https://steamcommunity.com/market/orderbook");
   url.search = new URLSearchParams({
@@ -53,14 +57,13 @@ async function getOrderBook(hashName: string, currency: string) {
     throw new Error("пришел HTML вместо JSON");
 
   const outer = JSON.parse(raw);
-  // стим шлет ответ либо как {success, data}, либо как {data: {success, data}}
+
   const payload = "success" in outer ? outer : outer.data;
   if (!payload?.success)
     throw new Error("success=false — проверь имя предмета");
 
   const d = payload.data;
 
-  // rgCompactBuyOrders/rgCompactSellOrders — плоский массив [цена_в_копейках, кол-во, ...]
   const toRows = (flat: unknown) => {
     if (!Array.isArray(flat)) return [];
     const rows: { price: string; quantity: number }[] = [];
@@ -83,6 +86,65 @@ async function getOrderBook(hashName: string, currency: string) {
     },
   };
 }
+
+async function getMyPurchases(name: string, limit: number) {
+  const dateEnd = Math.floor(Date.now() / 1000);
+  const date = dateEnd - 30 * 24 * 3600; // покупки за последние 30 дней
+
+  const res = await fetch(
+    `https://market.csgo.com/api/v2/history?key=${MARKET_API_KEY}&date=${date}&date_end=${dateEnd}`,
+  );
+  if (!res.ok) throw new Error(`market.csgo HTTP ${res.status}`);
+
+  const data = (await res.json()) as {
+    success: boolean;
+    data?: {
+      market_hash_name: string | null;
+      event: string;
+      stage: string;
+      time: number;
+      paid?: string;
+    }[];
+  };
+  if (!data.success) throw new Error("market.csgo: success=false");
+
+  return (data.data ?? [])
+    .filter((d) => d.event === "buy" && d.market_hash_name === name)
+
+    .sort((a, b) => b.time - a.time) // новые сверху
+    .slice(0, limit);
+}
+
+router.get("/cases/avg-buy-price", async (req, res) => {
+  const name = String(req.query.name ?? "").trim();
+  const limit = Math.min(
+    Math.max(Math.floor(Number(req.query.limit)) || 17, 1),
+    100,
+  );
+
+  if (!name) return res.status(400).json({ error: "name required" });
+
+  try {
+    const purchases = await getMyPurchases(name, limit);
+    if (!purchases.length) {
+      return res.json({ avgPrice: null, salesCount: 0 });
+    }
+
+    // paid приходит в копейках → переводим в рубли
+    const prices = purchases.map((p) => Number(p.paid ?? 0) / 100);
+
+    const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
+    res.json({
+      avgPrice: Math.round(avg * 100) / 100,
+      salesCount: prices.length,
+      minPrice: Math.round(Math.min(...prices) * 100) / 100,
+      maxPrice: Math.round(Math.max(...prices) * 100) / 100,
+      prices, // ← для проверки
+    });
+  } catch (e: any) {
+    res.status(502).json({ error: e?.message ?? String(e) });
+  }
+});
 
 router.get("/cases/prices", async (req, res) => {
   const names = String(req.query.names ?? "")
@@ -119,6 +181,77 @@ router.get("/cases/prices", async (req, res) => {
   );
 
   res.json({ items });
+});
+
+// ——— резолв кастомного адреса профиля в SteamID64
+async function resolveSteamId(vanity: string): Promise<string | null> {
+  const url = `https://api.steampowered.com/ISteamUser/ResolveVanityURL/v0001/?key=${STEAM_API_KEY}&vanityurl=${encodeURIComponent(vanity)}`;
+  const r = await fetch(url);
+  if (!r.ok) return null;
+  const data = await r.json();
+  return data?.response?.steamid ?? null;
+}
+
+router.get("/cases/inventory-counts", async (req, res) => {
+  try {
+    // приоритет: прямой ID из env, иначе ванити-имя + резолв через STEAM_API_KEY
+    let steamId = STEAM_ID64;
+
+    if (!steamId) {
+      if (!STEAM_API_KEY || !STEAM_VANITY) {
+        return res.status(500).json({
+          error:
+            "задай в .env STEAM_ID64 или пару STEAM_API_KEY + STEAM_VANITY",
+        });
+      }
+
+      steamId = (await resolveSteamId(STEAM_VANITY)) ?? "";
+      if (!steamId) {
+        return res.status(404).json({
+          error: `профиль по имени "${STEAM_VANITY}" не найден`,
+        });
+      }
+    }
+
+    const url = `https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=1000`;
+    const r = await fetch(url, {
+      headers: {
+        "User-Agent": UA,
+        Accept: "application/json",
+        "Accept-Language": "en-US,en;q=0.9",
+        Referer: `https://steamcommunity.com/profiles/${steamId}/inventory`,
+      },
+    });
+
+    if (!r.ok) {
+      const body = await r.text().catch(() => "");
+      throw new Error(`Steam HTTP ${r.status}: ${body.slice(0, 300)}`);
+    }
+
+    const data = await r.json();
+    if (!Array.isArray(data.assets) || !Array.isArray(data.descriptions))
+      return res.json({ counts: {} });
+
+    // asset ссылается на description по classid+instanceid
+    const descByName = new Map<string, string>();
+    for (const d of data.descriptions as {
+      classid: string;
+      instanceid: string;
+      market_hash_name: string;
+    }[]) {
+      descByName.set(`${d.classid}_${d.instanceid}`, d.market_hash_name);
+    }
+
+    const counts: Record<string, number> = {};
+    for (const a of data.assets as { classid: string; instanceid: string }[]) {
+      const name = descByName.get(`${a.classid}_${a.instanceid}`);
+      if (typeof name === "string") counts[name] = (counts[name] ?? 0) + 1;
+    }
+
+    res.json({ counts });
+  } catch (e: any) {
+    res.status(502).json({ error: e?.message ?? String(e) });
+  }
 });
 
 export default router;
