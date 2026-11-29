@@ -1,7 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLots, type Lot } from "../hooks/useLots";
 import { getMarketHistory } from "../model/repository";
 import type { MarketHistoryItem } from "../model/types";
+
+const API = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
+
+type SteamBuyOrder = {
+  buyOrderRub: number | null;
+  buyOrders: number[];
+};
+
+type BookState = SteamBuyOrder | "loading" | "error";
 
 const formatPrice = (price: number) =>
   new Intl.NumberFormat("ru-RU", {
@@ -121,10 +130,71 @@ const PurchaseCell = ({
   );
 };
 
+const BuyOrderCell = ({
+  book,
+  lotPrice,
+}: {
+  book: BookState | undefined;
+  lotPrice: number;
+}) => {
+  if (!book) return <span className="text-slate-600">—</span>;
+  if (book === "loading")
+    return <span className="text-xs text-slate-500">загрузка…</span>;
+  if (book === "error")
+    return <span className="text-xs text-rose-400">ошибка Стима</span>;
+  if (!book.buyOrders.length)
+    return <span className="text-xs text-slate-600">Ордеров нет</span>;
+
+  const sorted = [...book.buyOrders].sort((a, b) => b - a);
+  const top = sorted[0];
+  const above = sorted.filter((p) => p >= lotPrice);
+  const diff = top - lotPrice;
+
+  return (
+    <span className="flex flex-col items-end">
+      {sorted.slice(0, 3).map((p, i) => {
+        const d = lotPrice - p;
+        return (
+          <span
+            key={i}
+            className="whitespace-nowrap tabular-nums text-slate-400"
+          >
+            {formatPrice(p)} ₽
+            <span
+              className={`ml-2 text-xs font-semibold ${
+                d >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {d >= 0 ? "+" : ""}
+              {formatPrice(d)} ₽
+            </span>
+          </span>
+        );
+      })}
+      <span
+        className={`mt-1 whitespace-nowrap text-xs font-semibold ${
+          diff >= 0 ? "text-rose-400" : "text-emerald-400"
+        }`}
+      >
+        {diff >= 0
+          ? `лот дороже верхнего ордера на ${formatPrice(diff)} ₽`
+          : `Стим даёт на ${formatPrice(-diff)} ₽ больше — выводить`}
+      </span>
+      {above.length > 0 && (
+        <span className="whitespace-nowrap text-xs text-emerald-400">
+          заявок ≥ вашей цены: {above.length}
+        </span>
+      )}
+    </span>
+  );
+};
+
 export function LotsTable() {
   const { lots, error, reload } = useLots(30000);
   const [history, setHistory] = useState<MarketHistoryItem[]>([]);
   const [rate, setRate] = useState(1);
+  const [books, setBooks] = useState<Record<string, BookState>>({});
+  const requestedRef = useRef<Set<string>>(new Set());
 
   const IS_UAH = import.meta.env.VITE_UAH === "1";
 
@@ -148,6 +218,40 @@ export function LotsTable() {
       })
       .catch(() => {});
   }, []);
+
+  // Стакан Стима по каждому предмету: по запросу за раз, с паузой 300 мс
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      for (const lot of lots) {
+        if (cancelled) break;
+        if (requestedRef.current.has(lot.name)) continue;
+        requestedRef.current.add(lot.name);
+
+        setBooks((prev) => ({ ...prev, [lot.name]: "loading" }));
+        try {
+          const res = await fetch(
+            `${API}/api/steam-buy-order?name=${encodeURIComponent(lot.name)}`,
+          );
+          const data = await res.json();
+          if (cancelled) break;
+          setBooks((prev) => ({
+            ...prev,
+            [lot.name]: data.error ? "error" : (data as SteamBuyOrder),
+          }));
+        } catch {
+          if (cancelled) break;
+          setBooks((prev) => ({ ...prev, [lot.name]: "error" }));
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lots]);
 
   const dateTs = (d: string): number => {
     const m = d.match(/(\d{2})\.(\d{2})\.(\d{4}), (\d{2}):(\d{2}):(\d{2})/);
@@ -173,7 +277,7 @@ export function LotsTable() {
         .sort((a, b) => dateTs(b.date) - dateTs(a.date))
         .slice(0, 3)
         .map(toRub)
-        .filter((p): p is number => p !== null); // <-- вот это
+        .filter((p): p is number => p !== null);
       map.set(name, prices);
     }
     return map;
@@ -280,6 +384,13 @@ export function LotsTable() {
                   </div>
                 </th>
                 <th className="px-5 py-4 text-center">Позиция</th>
+                <th className="px-5 py-4 text-right">
+                  <div>Ордера Стима</div>
+                  <div className="mt-1 normal-case text-[13px] font-normal text-slate-600">
+                    зелёный плюс — ордер ниже вашей цены · «выводить» — ордер
+                    выше лота
+                  </div>
+                </th>
                 <th className="px-5 py-4"></th>
               </tr>
             </thead>
@@ -331,6 +442,9 @@ export function LotsTable() {
                   </td>
                   <td className="px-5 py-4 text-center">
                     <StatusBadge position={lot.position} />
+                  </td>
+                  <td className="px-5 py-4 text-right">
+                    <BuyOrderCell book={books[lot.name]} lotPrice={lot.price} />
                   </td>
                   <td className="px-5 py-4 text-right">
                     <button

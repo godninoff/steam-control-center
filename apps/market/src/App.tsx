@@ -21,6 +21,7 @@ import { MarketTab } from "./components/market/MarketTab";
 import CasesPage from "./components/CasesPage";
 import { BuyOrdersTable } from "./components/BuyOrdersTable";
 import { LotsTable } from "./components/LotsTable";
+import BuyerPage from "./components/BuyerPage";
 
 type Tab =
   | "history"
@@ -29,6 +30,7 @@ type Tab =
   | "scanner"
   | "market"
   | "cases"
+  | "buyer"
   | "marketCsgo";
 
 const tabs: { id: Tab; label: string }[] = [
@@ -38,6 +40,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "scanner", label: "Сканер" },
   { id: "market", label: "Маркет" },
   { id: "cases", label: "Кейсы" },
+  { id: "buyer", label: "Автопокупка" },
   { id: "marketCsgo", label: "Маркет CSGO" },
 ];
 
@@ -263,6 +266,7 @@ const App = () => {
           )}
         </div>
       </div>
+      {activeTab === "buyer" && <BuyerPage />}
       {activeTab === "market" && <MarketTab />}
       {activeTab === "marketCsgo" && <LotsTable />}
 

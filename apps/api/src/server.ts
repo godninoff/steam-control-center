@@ -9,6 +9,7 @@ import steamSessionRouter from "./routes/steam-session";
 import scannerRouter from "./routes/scanner";
 import scannerCatalogRouter from "./routes/scanner-catalog";
 import scannerPriceHistoryRouter from "./routes/scanner-price-history";
+import buyerRouter from "./routes/marketBuyer";
 import { startScannerHistoryWorker } from "./services/scanner-history-worker";
 import { startScannerCatalogWorker } from "./services/scanner-catalog-worker";
 
@@ -46,6 +47,7 @@ app.use("/api", scannerPriceHistoryRouter);
 app.use("/api", marketItemsRouter);
 app.use("/api", casesRouter);
 app.use("/api", marketProxyRouter);
+app.use("/api", buyerRouter);
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`API running on http://localhost:${PORT}`);
