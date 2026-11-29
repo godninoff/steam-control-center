@@ -44,19 +44,22 @@ type Lot = { id: number; price: number }; // price в копейках
 
 async function searchLots(hashName: string): Promise<Lot[]> {
   const res = await fetch(
-    `https://market.csgo.com/api/v2/search-item-by-hash-name?key=${MARKET_API_KEY}&hash_name=${encodeURIComponent(hashName)}`,
+    `https://market.csgo.com/api/v2/search-list-items-by-hash-name-all?key=${MARKET_API_KEY}&list_hash_name[]=${encodeURIComponent(hashName)}`,
   );
   if (!res.ok) throw new Error(`search HTTP ${res.status}`);
   const data = await res.json();
-  if (!data.success) throw new Error("search: success=false");
-  return (data.data ?? []).map((d: any) => ({
+  if (!data.success)
+    throw new Error(`search: success=false (${data.error ?? "no error"})`);
+  const lotsRaw = data.data?.[hashName] ?? [];
+  return lotsRaw.map((d: any) => ({
     id: Number(d.id),
     price: Number(d.price),
   }));
 }
 
 async function buyLot(lotId: number, priceKop: number, hashName: string) {
-  const customId = `${hashName}:${lotId}:${Date.now()}`;
+  const customId = `${lotId}:${Date.now()}`;
+
   const url = new URL("https://market.csgo.com/api/v2/buy");
   url.search = new URLSearchParams({
     key: MARKET_API_KEY,
