@@ -55,13 +55,13 @@ async function searchLots(hashName: string): Promise<Lot[]> {
   }));
 }
 
-async function buyLot(lotId: number, maxPriceKop: number, hashName: string) {
+async function buyLot(lotId: number, priceKop: number, hashName: string) {
   const customId = `${hashName}:${lotId}:${Date.now()}`;
   const url = new URL("https://market.csgo.com/api/v2/buy");
   url.search = new URLSearchParams({
     key: MARKET_API_KEY,
     id: String(lotId),
-    price: String(maxPriceKop),
+    price: String(priceKop),
     custom_id: customId,
   }).toString();
 
@@ -98,7 +98,7 @@ async function pollItem(item: WatchItem) {
   for (const lot of cheap) {
     seenLots.add(String(lot.id));
 
-    const r = await buyLot(lot.id, thresholdKop, item.hashName);
+    const r = await buyLot(lot.id, lot.price, item.hashName);
 
     if (r.newBalance != null) balanceRub = r.newBalance;
 
