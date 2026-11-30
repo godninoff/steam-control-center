@@ -66,8 +66,11 @@ router.get("/steam-rate", async (_req, res) => {
   }
 });
 
-// Топ-5 самых дешёвых предложений на продажу в Стиме (автобай), в рублях
-async function getSteamSellOrdersTop(hashName: string): Promise<number[]> {
+type SteamSellOrder = { price: number; quantity: number };
+
+const getSteamSellOrdersTop = async (
+  hashName: string,
+): Promise<SteamSellOrder[]> => {
   const url = new URL("https://steamcommunity.com/market/orderbook");
   url.search = new URLSearchParams({
     q: "Load",
@@ -101,14 +104,13 @@ async function getSteamSellOrdersTop(hashName: string): Promise<number[]> {
   const flat = payload.data?.rgCompactSellOrders;
   if (!Array.isArray(flat)) return [];
 
-  const prices: number[] = [];
+  const orders: SteamSellOrder[] = [];
   for (let i = 0; i + 1 < flat.length; i += 2) {
-    prices.push(flat[i] / 100);
+    orders.push({ price: flat[i] / 100, quantity: flat[i + 1] });
   }
 
-  // самые дешёвые первыми, берем топ-5
-  return prices.sort((a, b) => a - b).slice(0, 5);
-}
+  return orders.sort((a, b) => a.price - b.price).slice(0, 20);
+};
 
 router.get("/market-items", async (req, res) => {
   try {

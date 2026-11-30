@@ -267,7 +267,10 @@ const App = () => {
         </div>
       </div>
       {activeTab === "buyer" && <BuyerPage />}
-      {activeTab === "market" && <MarketTab />}
+      <div className={activeTab === "market" ? "" : "hidden"}>
+        <MarketTab />
+      </div>
+
       {activeTab === "marketCsgo" && <LotsTable />}
 
       {activeTab === "cases" && <CasesPage />}

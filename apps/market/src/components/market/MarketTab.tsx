@@ -9,14 +9,39 @@ type MarketItem = {
   sales7d: number | null;
 };
 
+type SteamSellOrder = { price: number; quantity: number };
+
 const API = "http://localhost:4000";
 
 const PAGE_SIZE = 50;
 
-export function MarketTab() {
-  const [minPrice, setMinPrice] = useState("5000");
-  const [maxPrice, setMaxPrice] = useState("10000");
-  const [applied, setApplied] = useState({ min: "5000", max: "10000" });
+const Spinner = ({ className = "" }: { className?: string }) => (
+  <div
+    className={`inline-block animate-spin rounded-full border-2 border-slate-600 border-t-emerald-400 ${className}`}
+  />
+);
+
+const PageLoader = () => (
+  <div className="flex items-center justify-center py-16">
+    <div className="flex flex-col items-center gap-3">
+      <Spinner className="h-10 w-10" />
+      <span className="text-sm text-slate-400">Загружаем данные…</span>
+    </div>
+  </div>
+);
+
+const CardLoader = () => (
+  <div className="flex justify-center py-1">
+    <Spinner className="h-4 w-4" />
+  </div>
+);
+
+export const MarketTab = () => {
+  const [minPrice, setMinPrice] = useState("");
+  const [maxPrice, setMaxPrice] = useState("");
+  const [applied, setApplied] = useState<{ min: string; max: string } | null>(
+    null,
+  );
 
   const [items, setItems] = useState<MarketItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -55,11 +80,12 @@ export function MarketTab() {
     [],
   );
 
-  function applyFilters() {
+  const applyFilters = () => {
+    if (!minPrice.trim() || !maxPrice.trim()) return;
     const filters = { min: minPrice, max: maxPrice };
     setApplied(filters);
     load(0, false, filters);
-  }
+  };
 
   const visibleItems = useMemo(() => {
     if (!onlyCases) return items;
@@ -89,8 +115,8 @@ export function MarketTab() {
         <button
           type="button"
           onClick={applyFilters}
-          disabled={loading}
-          className="rounded border px-3 py-1"
+          disabled={loading || !minPrice.trim() || !maxPrice.trim()}
+          className="cursor-pointer rounded border px-3 py-1 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Применить
         </button>
@@ -103,48 +129,56 @@ export function MarketTab() {
           Только кейсы
         </label>
 
-        {loading && <span>Загрузка…</span>}
+        {loading && <Spinner className="h-5 w-5" />}
       </div>
 
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
-        {visibleItems.map((item) => (
-          <MarketCard key={item.marketHashName} item={item} />
-        ))}
-      </div>
+      {loading && !loaded ? (
+        <PageLoader />
+      ) : (
+        <>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
+            {visibleItems.map((item) => (
+              <MarketCard key={item.marketHashName} item={item} />
+            ))}
+          </div>
 
-      {!loaded && !loading && (
-        <div className="mt-4 text-sm opacity-60">
-          Задай диапазон цен и нажми «Применить»
-        </div>
-      )}
+          {!loaded && (
+            <div className="mt-4 text-sm opacity-60">
+              Задай диапазон цен и нажми «Применить»
+            </div>
+          )}
 
-      {loaded && items.length < total && (
-        <button
-          disabled={loading}
-          onClick={() => load(offset, true, applied)}
-          className="mt-4 rounded border px-4 py-2"
-        >
-          Подгрузить ещё {PAGE_SIZE}
-        </button>
-      )}
-      {loaded && (
-        <div className="mt-2 text-sm opacity-60">
-          Показано {items.length} из {total}
-        </div>
+          {loaded && applied && items.length < total && (
+            <button
+              disabled={loading}
+              onClick={() => load(offset, true, applied)}
+              className="mt-4 cursor-pointer rounded border px-4 py-2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Подгрузить ещё {PAGE_SIZE}
+            </button>
+          )}
+
+          {loaded && (
+            <div className="mt-2 text-sm opacity-60">
+              Показано {items.length} из {total}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
-}
+};
 
-function MarketCard({ item }: { item: MarketItem }) {
+const MarketCard = ({ item }: { item: MarketItem }) => {
   const [steamData, setSteamData] = useState<{
     buyOrderRub: number | null;
     buyOrders: number[];
   } | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const [sellData, setSellData] = useState<number[] | null>(null);
+  const [sellData, setSellData] = useState<SteamSellOrder[] | null>(null);
   const [sellLoading, setSellLoading] = useState(false);
+  const [showAllOrders, setShowAllOrders] = useState(false);
 
   const loadSteamData = () => {
     setLoading(true);
@@ -171,7 +205,6 @@ function MarketCard({ item }: { item: MarketItem }) {
   const marketImage = `https://cdn.csgo.com/item/${encodeURI(item.marketHashName).replaceAll("%20", "+")}/150.png`;
   const finalImage = item.imageUrl ?? marketImage;
 
-  // Разница: маркет минус ордер стима
   const profit =
     steamData?.buyOrderRub != null
       ? item.marketPriceRub - steamData.buyOrderRub
@@ -201,16 +234,16 @@ function MarketCard({ item }: { item: MarketItem }) {
         {item.marketHashName}
       </div>
 
-      <div>Маркет: {item.marketPriceRub.toLocaleString("ru-RU")} ₽</div>
+      <div>{item.marketPriceRub.toLocaleString("ru-RU")} ₽</div>
 
       {steamData == null ? (
         <button
           type="button"
           onClick={loadSteamData}
           disabled={loading}
-          className="mt-1 rounded border px-2 py-1 text-sm"
+          className="mt-1 cursor-pointer rounded border px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {loading ? "Загрузка…" : "Ордер стима"}
+          {loading ? <CardLoader /> : "Ордер стима"}
         </button>
       ) : (
         <>
@@ -273,39 +306,63 @@ function MarketCard({ item }: { item: MarketItem }) {
           type="button"
           onClick={loadSellData}
           disabled={sellLoading}
-          className="mt-1 rounded border px-2 py-1 text-sm"
+          className="mt-1 cursor-pointer rounded border px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {sellLoading ? "Загрузка…" : "Автобай стима"}
+          {sellLoading ? <CardLoader /> : "Автобай стима"}
         </button>
       ) : (
         sellData.length > 0 && (
           <div className="mt-1 text-sm">
             <div className="opacity-60">Автобай (покупка на Стиме):</div>
-            {sellData.map((price, index) => {
-              const diff = item.marketPriceRub - price;
-              const percent =
-                item.marketPriceRub > 0
-                  ? (diff / item.marketPriceRub) * 100
-                  : null;
+            {sellData
+              .slice(0, showAllOrders ? sellData.length : 5)
+              .map((order, index) => {
+                const diff = item.marketPriceRub - order.price;
+                const percent =
+                  item.marketPriceRub > 0
+                    ? (diff / item.marketPriceRub) * 100
+                    : null;
 
-              return (
-                <div key={index}>
-                  {index + 1}.{" "}
-                  <span
-                    className="font-semibold"
-                    style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
-                  >
-                    {price.toLocaleString("ru-RU")} ₽
-                  </span>
-                  {percent != null && (
-                    <span className="ml-1 text-sm font-normal opacity-60">
-                      ({diff > 0 ? "+" : ""}
-                      {percent.toFixed(2)}%)
+                return (
+                  <div key={index}>
+                    {index + 1}.{" "}
+                    <span
+                      className="font-semibold"
+                      style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
+                    >
+                      {order.price.toLocaleString("ru-RU")} ₽
                     </span>
-                  )}
-                </div>
-              );
-            })}
+                    <span className="ml-1 font-normal opacity-60">
+                      × {order.quantity}
+                    </span>
+                    {percent != null && (
+                      <span
+                        className="ml-1 text-sm font-normal opacity-60"
+                        style={
+                          percent <= -33
+                            ? { color: "#22c550", opacity: 1 }
+                            : undefined
+                        }
+                      >
+                        ({diff > 0 ? "+" : ""}
+                        {percent.toFixed(2)}%)
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+            {sellData.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllOrders((prev) => !prev)}
+                className="mt-1 cursor-pointer text-xs text-violet-400 hover:text-violet-300"
+              >
+                {showAllOrders
+                  ? "Свернуть ▲"
+                  : `Показать ещё ${Math.min(20, sellData.length) - 5} ▼`}
+              </button>
+            )}
           </div>
         )
       )}
@@ -320,7 +377,7 @@ function MarketCard({ item }: { item: MarketItem }) {
               "noopener,noreferrer",
             )
           }
-          className="text-emerald-400 hover:underline"
+          className="cursor-pointer text-emerald-400 hover:underline"
         >
           Steam
         </button>
@@ -335,11 +392,11 @@ function MarketCard({ item }: { item: MarketItem }) {
               "noopener,noreferrer",
             );
           }}
-          className="text-emerald-400 hover:underline"
+          className="cursor-pointer text-emerald-400 hover:underline"
         >
           Маркет
         </button>
       </div>
     </div>
   );
-}
+};
