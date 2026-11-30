@@ -7,7 +7,10 @@ type WatchItem = {
   maxPriceRub: number;
   count: number;
   bought: number;
+  paused: boolean;
   lastMinPriceRub?: number | null;
+  lastMinCount?: number | null;
+  lastMinCountCapped?: boolean;
 };
 
 type LogEntry = {
@@ -108,6 +111,15 @@ export default function BuyerPage() {
     });
     loadStatus();
   }
+
+  const onTogglePause = async (name: string, currentPaused: boolean) => {
+    await fetch(`${API}/api/buyer/items/${encodeURIComponent(name)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paused: !currentPaused }),
+    });
+    loadStatus();
+  };
 
   function onEdit(it: WatchItem) {
     setEditingName(it.hashName);
@@ -350,13 +362,22 @@ export default function BuyerPage() {
               return (
                 <li
                   key={it.hashName}
-                  className="flex flex-wrap items-center gap-4 px-5 py-4 transition hover:bg-slate-800/30"
+                  className={`flex flex-wrap items-center gap-4 px-5 py-4 transition hover:bg-slate-800/30 ${
+                    it.paused ? "opacity-50" : ""
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
                       <p className="truncate font-medium text-slate-200">
                         {it.hashName}
                       </p>
+
+                      {it.paused && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-400">
+                          Пауза
+                        </span>
+                      )}
+
                       <a
                         href={`https://market.csgo.com/ru/${encodeURIComponent(it.hashName)}`}
                         target="_blank"
@@ -371,12 +392,29 @@ export default function BuyerPage() {
                       {it.lastMinPriceRub != null && (
                         <span
                           className={
-                            it.lastMinPriceRub <= it.maxPriceRub
+                            it.lastMinPriceRub <= it.maxPriceRub && !it.paused
                               ? "font-medium text-emerald-400"
                               : "text-slate-400"
                           }
                         >
                           Мин. сейчас: {fmtPrice(it.lastMinPriceRub)} ₽
+                          {it.lastMinCount != null && (
+                            <span
+                              className={`ml-1.5 inline-flex items-center rounded px-1 py-px text-[10px] font-medium tabular-nums ${
+                                it.lastMinCountCapped
+                                  ? "bg-sky-500/15 text-sky-400"
+                                  : "bg-slate-700/50 text-slate-300"
+                              }`}
+                              title={
+                                it.lastMinCountCapped
+                                  ? `Не менее ${it.lastMinCount} шт. по этой цене (лимит выдачи)`
+                                  : `Ровно ${it.lastMinCount} шт. по этой цене`
+                              }
+                            >
+                              × {it.lastMinCount}
+                              {it.lastMinCountCapped ? "+" : ""} шт.
+                            </span>
+                          )}
                         </span>
                       )}
                     </p>
@@ -400,6 +438,14 @@ export default function BuyerPage() {
                   </div>
 
                   <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onTogglePause(it.hashName, it.paused)}
+                      className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-400 transition hover:border-amber-500/50 hover:text-amber-400"
+                    >
+                      {it.paused ? "Возобновить" : "Пауза"}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => onEdit(it)}

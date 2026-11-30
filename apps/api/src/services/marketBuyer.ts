@@ -11,7 +11,10 @@ export type WatchItem = {
   maxPriceRub: number;
   count: number;
   bought: number;
-  lastMinPriceRub?: number | null; // минимальная цена на последнем опросе
+  paused: boolean;
+  lastMinPriceRub?: number | null;
+  lastMinCount?: number | null;
+  lastMinCountCapped?: boolean;
 };
 
 export type BuyLogEntry = {
@@ -25,26 +28,26 @@ export type BuyLogEntry = {
 
 const items = new Map<string, WatchItem>();
 const logs: BuyLogEntry[] = [];
-const seenLots = new Set<string>(); // уже купленные/отклонённые лоты за сессию
+const seenLots = new Set<string>();
 let running = false;
 let balanceRub: number | null = null;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function getBalance(): Promise<number | null> {
+const getBalance = async (): Promise<number | null> => {
   const res = await fetch(
     `https://market.csgo.com/api/v2/get-money?key=${MARKET_API_KEY}`,
   );
   if (!res.ok) return null;
   const data = await res.json();
   return data.success ? Number(data.money ?? 0) : null;
-}
+};
 
-type Lot = { id: number; price: number }; // price в копейках
+type Lot = { id: number; price: number };
 
-async function searchLots(hashName: string): Promise<Lot[]> {
+const searchLots = async (hashName: string): Promise<Lot[]> => {
   const res = await fetch(
-    `https://market.csgo.com/api/v2/search-list-items-by-hash-name-all?key=${MARKET_API_KEY}&list_hash_name[]=${encodeURIComponent(hashName)}`,
+    `https://market.csgo.com/api/v2/search-list-items-by-hash-name-all?key=${MARKET_API_KEY}&list_hash_name[]=${encodeURIComponent(hashName)}&extended=1`,
   );
   if (!res.ok) throw new Error(`search HTTP ${res.status}`);
   const data = await res.json();
@@ -55,9 +58,9 @@ async function searchLots(hashName: string): Promise<Lot[]> {
     id: Number(d.id),
     price: Number(d.price),
   }));
-}
+};
 
-async function buyLot(lotId: number, priceKop: number, hashName: string) {
+const buyLot = async (lotId: number, priceKop: number, hashName: string) => {
   const customId = `${lotId}:${Date.now()}`;
 
   const url = new URL("https://market.csgo.com/api/v2/buy");
@@ -76,21 +79,33 @@ async function buyLot(lotId: number, priceKop: number, hashName: string) {
     error: (data.error as string) ?? null,
     newBalance: data.money != null ? Number(data.money) : null,
   };
-}
+};
 
-async function pollItem(item: WatchItem) {
+const pollItem = async (item: WatchItem) => {
+  if (item.paused) return;
+
   const remaining = item.count - item.bought;
   if (remaining <= 0) return;
 
   const lots = await searchLots(item.hashName);
 
-  // запоминаем минимальную цену среди ВСЕХ лотов (для отображения на фронте)
-  const minPriceRub = lots.length
-    ? Math.min(...lots.map((l) => l.price)) / 100
-    : null;
+  const minKop = lots.length ? Math.min(...lots.map((l) => l.price)) : null;
+  const minPriceRub = minKop != null ? minKop / 100 : null;
+  const minCount =
+    minKop != null ? lots.filter((l) => l.price === minKop).length : null;
+
   const prevMin = item.lastMinPriceRub ?? null;
+  const prevCount = item.lastMinCount ?? null;
+  const prevCapped = item.lastMinCountCapped ?? null;
   item.lastMinPriceRub = minPriceRub;
-  if (prevMin !== minPriceRub) saveState();
+  item.lastMinCount = minCount;
+  item.lastMinCountCapped = minCount != null && lots.length >= 500;
+  if (
+    prevMin !== minPriceRub ||
+    prevCount !== minCount ||
+    prevCapped !== item.lastMinCountCapped
+  )
+    saveState();
 
   const thresholdKop = Math.round(item.maxPriceRub * 100);
   const cheap = lots
@@ -119,17 +134,17 @@ async function pollItem(item: WatchItem) {
       saveState();
     }
     if (item.bought >= item.count) break;
-    await sleep(1200); // пауза между покупками, чтобы не долбить API
+    await sleep(1200);
   }
-}
+};
 
-async function loop() {
+const loop = async () => {
   while (running) {
     try {
       if (balanceRub == null) balanceRub = await getBalance();
 
       for (const item of items.values()) {
-        if (item.bought >= item.count) continue;
+        if (item.paused || item.bought >= item.count) continue;
         try {
           await pollItem(item);
         } catch (e: any) {
@@ -145,42 +160,42 @@ async function loop() {
         await sleep(500);
       }
 
-      logs.splice(200); // лог не растёт бесконечно
+      logs.splice(200);
     } catch {
-      // внешний сбой — просто ждём следующей итерации
+      // внешний сбой — ждём следующей итерации
     }
     await sleep(POLL_INTERVAL_MS);
   }
-}
+};
 
-export function startBuyer() {
+const startBuyer = () => {
   if (running) return;
   running = true;
   loop();
-}
+};
 
-export function stopBuyer() {
+const stopBuyer = () => {
   running = false;
-}
+};
 
-export function addItem(w: {
+const addItem = (w: {
   hashName: string;
   maxPriceRub: number;
   count: number;
-}) {
-  items.set(w.hashName, { bought: 0, ...w });
+}) => {
+  items.set(w.hashName, { bought: 0, paused: false, ...w });
   saveState();
-}
+};
 
-export function removeItem(hashName: string) {
+const removeItem = (hashName: string) => {
   items.delete(hashName);
   saveState();
-}
+};
 
-export function updateItem(
+const updateItem = (
   hashName: string,
-  patch: { maxPriceRub?: number; count?: number },
-) {
+  patch: { maxPriceRub?: number; count?: number; paused?: boolean },
+) => {
   const it = items.get(hashName);
   if (!it) return false;
   if (patch.maxPriceRub != null && patch.maxPriceRub > 0) {
@@ -189,20 +204,21 @@ export function updateItem(
   if (patch.count != null && patch.count >= 1) {
     it.count = patch.count;
   }
+  if (patch.paused != null) {
+    it.paused = patch.paused;
+  }
   saveState();
   return true;
-}
+};
 
-export function getStatus() {
-  return {
-    running,
-    balanceRub,
-    items: [...items.values()],
-    logs: logs.slice(0, 50),
-  };
-}
+const getStatus = () => ({
+  running,
+  balanceRub,
+  items: [...items.values()],
+  logs: logs.slice(0, 50),
+});
 
-function saveState(): void {
+const saveState = () => {
   try {
     fs.writeFileSync(
       DB_FILE,
@@ -214,20 +230,22 @@ function saveState(): void {
   } catch (e) {
     console.error("save buyer state failed:", e);
   }
-}
+};
 
-function loadState(): void {
+const loadState = () => {
   try {
     if (!fs.existsSync(DB_FILE)) return;
     const raw = fs.readFileSync(DB_FILE, "utf-8");
     const parsed = JSON.parse(raw);
     for (const it of parsed.items ?? []) {
-      items.set(it.hashName, it);
+      items.set(it.hashName, { paused: false, ...it });
     }
     console.log(`buyer: loaded ${items.size} items from disk`);
   } catch (e) {
     console.error("load buyer state failed:", e);
   }
-}
+};
 
 loadState();
+
+export { startBuyer, stopBuyer, addItem, removeItem, updateItem, getStatus };
