@@ -14,6 +14,7 @@ type SteamAsset = {
   icon_url?: string;
   icon_url_large?: string;
   appid?: number | string;
+  market_fee_app?: number | string;
   contextid?: string;
   unowned_contextid?: string;
   classid?: string;
@@ -24,28 +25,70 @@ type SteamAsset = {
   };
 };
 
-type SteamPurchase = {
-  purchaseid: string | number;
-  time_sold: number;
-  steamid_purchaser: string;
-  publisher_fee_app?: number | string;
-  received_amount?: number;
-  paid_amount?: number;
-  asset: {
-    appid: number | string;
-    contextid: string;
-    id: string;
-    new_id?: string;
-    new_contextid?: string;
-  };
-  paid_fee?: number;
-  currencyid?: string;
-  received_currencyid?: string;
-  steam_fee?: number;
-  publisher_fee?: number;
+export type MarketSellListing = {
+  id: string;
+  item: string;
+  game: string;
+  price: number;
+  imageUrl?: string;
+  appId: string;
+  marketAppId: string;
+  marketHashName: string;
+};
+
+type SteamMarketListingData = {
+  success?: boolean | number;
+  listings?: Record<string, unknown>[] | Record<string, unknown>;
+  buy_orders?: Record<string, unknown>[] | Record<string, unknown>;
+  listinginfo?: Record<string, Record<string, unknown>>;
+  assets?: unknown;
+  results_html?: string;
+  total_count?: number;
+};
+
+type MarketBuyOrder = {
+  id: string;
+  item: string;
+  game: string;
+  price: number;
+  quantity: number;
+  total: number;
+  marketAppId: string;
+  marketHashName: string;
 };
 
 const gamesCache = new Map<string, SteamGame>();
+
+const iconCache = new Map<string, string | undefined>();
+
+const getFallbackIcon = async (marketHashName: string, appId: string) => {
+  if (!marketHashName) return undefined;
+
+  const key = `${appId}:${marketHashName}`;
+  if (iconCache.has(key)) return iconCache.get(key);
+
+  const appidParam = appId && appId !== "753" ? `&appid=${appId}` : "";
+
+  try {
+    const response = await fetch(
+      `https://steamcommunity.com/market/search/render/?query=${encodeURIComponent(marketHashName)}${appidParam}&norender=1&count=1`,
+    );
+
+    if (!response.ok) {
+      iconCache.set(key, undefined);
+      return undefined;
+    }
+
+    const data = await response.json();
+    const icon = data.results?.[0]?.asset_description?.icon_url;
+
+    iconCache.set(key, icon);
+    return icon;
+  } catch {
+    iconCache.set(key, undefined);
+    return undefined;
+  }
+};
 
 const getGame = async (appid: string): Promise<SteamGame> => {
   const cached = gamesCache.get(appid);
@@ -113,309 +156,359 @@ const flattenAssets = (assets: unknown): SteamAsset[] => {
   return result;
 };
 
-const findAsset = (
-  assets: SteamAsset[],
-  purchase: SteamPurchase,
-): SteamAsset | undefined => {
-  const { appid, contextid, id, new_id, new_contextid } = purchase.asset;
-
-  const exact = assets.find(
-    (asset) =>
-      String(asset.appid ?? appid) === String(appid) &&
-      String(asset.contextid ?? contextid) === String(contextid) &&
-      String(asset.id) === String(id),
-  );
-
-  if (exact && (exact.market_name || exact.name || exact.market_hash_name)) {
-    return exact;
-  }
-
-  const candidates = assets.filter(
-    (asset) =>
-      String(asset.id ?? "") === String(id) ||
-      String(asset.unowned_id ?? "") === String(id) ||
-      (!!new_id && String(asset.id ?? "") === String(new_id)) ||
-      (!!new_id && String(asset.unowned_id ?? "") === String(new_id)),
-  );
-
-  const named = candidates.find(
-    (asset) => asset.market_name || asset.name || asset.market_hash_name,
-  );
-
-  if (named) return named;
-
-  if (exact) return exact;
-
-  if (candidates.length === 1) return candidates[0];
-
-  if (new_id) {
-    return assets.find(
-      (asset) =>
-        String(asset.id ?? "") === String(new_id) &&
-        (!asset.contextid ||
-          String(asset.contextid) === String(new_contextid ?? contextid)),
-    );
-  }
-
-  return undefined;
-};
-
-const getItemName = (asset: SteamAsset | undefined, id: string): string => {
-  const name = asset?.market_name ?? asset?.name ?? asset?.market_hash_name;
-
-  if (name) return name;
-
-  const descriptionName = asset?.descriptions?.find(
-    (description) => description.name,
-  )?.name;
-
-  if (descriptionName) return descriptionName;
-
-  return `Asset ${id}`;
-};
-
-const fetchHistoryPage = async (steamLoginSecure: string, start: number) => {
+const fetchRouteData = async (path: string, steamLoginSecure: string) => {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
 
   try {
-    const response = await fetch(
-      `https://steamcommunity.com/market/myhistory/render/?start=${start}&count=500&norender=1&l=russian`,
-      {
-        headers: {
-          Cookie: `steamLoginSecure=${steamLoginSecure}`,
-        },
-        signal: controller.signal,
+    const response = await fetch(`https://steamcommunity.com${path}`, {
+      headers: {
+        Cookie: `steamLoginSecure=${steamLoginSecure}`,
+        "x-valve-request-type": "routeData",
+        Referer: `https://steamcommunity.com${path}`,
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
       },
-    );
+      signal: controller.signal,
+    });
 
     if (!response.ok) {
       throw new Error(
-        `Steam history failed: status=${response.status}, start=${start}`,
+        `Steam routeData failed: status=${response.status}, ${path}`,
       );
     }
 
-    return await response.json();
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error(`Steam history request timed out at offset ${start}`);
+    const raw = await response.text();
+    const m = raw.match(/"queryData"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+
+    if (!m) throw new Error(`Steam routeData: queryData not found (${path})`);
+
+    let str = m[1];
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return JSON.parse(str);
+      } catch {
+        str = str.replace(/\\(["\\])/g, "$1");
+      }
     }
 
+    throw new Error(`Steam routeData: queryData unparseable (${path})`);
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`Steam routeData request timed out (${path})`);
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
 };
 
-export const getMarketHistory = async (steamId: string, start = 0) => {
+const fetchActionsData = async (
+  path: string,
+  steamLoginSecure: string,
+  extraHeaders: Record<string, string> = {},
+) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+
+  try {
+    const response = await fetch(`https://steamcommunity.com${path}`, {
+      headers: {
+        Cookie: `steamLoginSecure=${steamLoginSecure}`,
+        Referer: "https://steamcommunity.com/market",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        ...extraHeaders,
+      },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw new Error(
+        `Steam actions failed: status=${response.status}, ${path}, body=${body.slice(0, 200)}`,
+      );
+    }
+
+    const raw = await response.text();
+
+    try {
+      return JSON.parse(raw);
+    } catch {
+      const m = raw.match(/"queryData"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+      if (!m) throw new Error(`Steam actions: unparseable response (${path})`);
+
+      let str = m[1];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return JSON.parse(str);
+        } catch {
+          str = str.replace(/\\(["\\])/g, "$1");
+        }
+      }
+      throw new Error(`Steam actions: queryData unparseable (${path})`);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`Steam actions request timed out (${path})`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const fetchLegacyHistoryEvents = async (steamLoginSecure: string) => {
+  const queryData = await fetchRouteData(
+    "/market/history/?start=0&count=500",
+    steamLoginSecure,
+  );
+
+  const hist = queryData.queries?.find((q: any) =>
+    q.state?.data?.pages?.some((p: any) => Array.isArray(p.events)),
+  );
+
+  return hist?.state.data.pages.flatMap((p: any) => p.events) ?? [];
+};
+
+const fetchQueryHistoryEvents = async (
+  steamLoginSecure: string,
+  offset: number,
+) => {
+  const data = await fetchActionsData(
+    `/market/actions/?q=QueryMyHistory&qp=${encodeURIComponent(
+      JSON.stringify([offset, 25]),
+    )}`,
+    steamLoginSecure,
+  );
+
+  const payload = data?.data ?? data;
+  const events = payload?.rgEvents ?? [];
+
+  if (events.length === 0 && payload?.eResult !== 1) {
+    throw new Error(`Steam QueryMyHistory failed: eResult=${payload?.eResult}`);
+  }
+
+  return {
+    events,
+    bMore: payload?.bMore ?? false,
+  };
+};
+
+export const getMarketHistory = async (
+  steamId: string,
+  start = 0,
+  pageCount = 27,
+) => {
   const steamLoginSecure = getSteamSession(steamId);
 
   if (!steamLoginSecure) {
     throw new Error("Steam session not found");
   }
 
-  const data = await fetchHistoryPage(steamLoginSecure, start);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-  const purchases = Object.values(data.purchases ?? {}) as SteamPurchase[];
+  const seen = new Set<string>();
+  const all: any[] = [];
+  let offset = start;
 
-  const assets = flattenAssets(data.assets);
+  for (let page = 0; page < pageCount; page++) {
+    const result =
+      offset === 0
+        ? {
+            events: await fetchLegacyHistoryEvents(steamLoginSecure),
+            bMore: true,
+          }
+        : await fetchQueryHistoryEvents(steamLoginSecure, offset);
+
+    let added = 0;
+
+    for (const ev of result.events) {
+      const id = String(
+        ev.listing?.listingid ??
+          ev.purchase?.purchaseid ??
+          `${offset}:${all.length}`,
+      );
+
+      if (seen.has(id)) continue;
+
+      seen.add(id);
+      all.push(ev);
+      added++;
+    }
+
+    if (added === 0 || !result.bMore) break;
+
+    offset += offset === 0 ? 50 : 25;
+
+    await sleep(300);
+  }
 
   const items = await Promise.all(
-    purchases.map(async (purchase) => {
-      const purchaseAsset = purchase.asset;
-      const asset = findAsset(assets, purchase);
-
-      const marketAppId = String(purchaseAsset.appid);
-
-      const appid =
+    all.map(async (ev: any) => {
+      const desc = ev.description ?? {};
+      const marketAppId = String(desc.appid ?? "753");
+      const appId =
         marketAppId === "753"
-          ? String(
-              asset?.asset_properties?.appid ??
-                purchase.publisher_fee_app ??
-                753,
-            )
+          ? String(desc.market_fee_app ?? 753)
           : marketAppId;
+      const game = await getGame(appId);
 
-      const game = await getGame(appid);
+      let icon = desc.icon_url_large || desc.icon_url;
 
-      const iconUrl = asset?.icon_url_large ?? asset?.icon_url;
-      const marketHashName = (
-        asset?.market_hash_name ??
-        asset?.market_name ??
-        asset?.name ??
-        ""
-      ).replace(/ \(Trading Card\)$/, "");
+      if (!icon) {
+        icon = await getFallbackIcon(
+          String(desc.market_hash_name ?? desc.market_name ?? ""),
+          appId,
+        );
+      }
 
       return {
-        id: String(purchase.purchaseid),
-        date: new Date(Number(purchase.time_sold) * 1000).toLocaleString(
-          "ru-RU",
-        ),
-        item: getItemName(asset, String(purchaseAsset.id)),
+        id: String(ev.listing?.listingid ?? ""),
+        date: new Date(ev.time_event).toLocaleString("ru-RU"),
+        item:
+          desc.market_name ??
+          desc.market_hash_name ??
+          `Asset ${ev.listing?.listingid}`,
         game,
-        type:
-          purchase.steamid_purchaser === steamId
-            ? ("buy" as const)
-            : ("sell" as const),
+        type: ev.event_type === 3 ? ("sell" as const) : ("buy" as const),
         received:
           Number(
-            purchase.steamid_purchaser === steamId
-              ? (purchase.paid_amount ?? 0) + (purchase.paid_fee ?? 0)
-              : (purchase.received_amount ?? 0),
+            ev.purchase?.received_amount ?? ev.purchase?.paid_amount ?? 0,
           ) / 100,
-        imageUrl: iconUrl
-          ? `https://community.cloudflare.steamstatic.com/economy/image/${iconUrl}`
+        imageUrl: icon
+          ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
           : undefined,
-        appId: String(appid),
+        appId,
         marketAppId,
-        marketHashName: marketHashName ?? "",
-        paidAmount: purchase.paid_amount,
-        paidFee: purchase.paid_fee,
-        currencyId: purchase.currencyid,
-        receivedAmount: purchase.received_amount,
-        receivedCurrencyId: purchase.received_currencyid,
+        marketHashName: desc.market_hash_name ?? "",
       };
     }),
   );
 
   return {
     items,
-    nextStart:
-      start + purchases.length < Number(data.total_count ?? 0)
-        ? start + purchases.length
-        : null,
+    nextStart: all.length > 0 ? start + all.length : null,
   };
 };
 
-export type MarketSellListing = {
-  id: string;
-  item: string;
-  game: string;
-  price: number;
-  imageUrl?: string;
-  appId: string;
-  marketAppId: string;
-  marketHashName: string;
-};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-type SteamMarketListingData = {
-  success?: boolean | number;
-  listings?: Record<string, unknown>[] | Record<string, unknown>;
-  buy_orders?: Record<string, unknown>[] | Record<string, unknown>;
-  listinginfo?: Record<string, Record<string, unknown>>;
-  assets?: unknown;
-  results_html?: string;
-  total_count?: number;
-};
+const fetchQueryListings = async (steamLoginSecure: string, offset: number) => {
+  const data = await fetchActionsData(
+    `/market/actions/?q=QueryMyListings&qp=${encodeURIComponent(
+      JSON.stringify([offset, 25, { bGetAllData: true, category: "active" }]),
+    )}`,
+    steamLoginSecure,
+  );
 
-type MarketBuyOrder = {
-  id: string;
-  item: string;
-  game: string;
-  price: number;
-  quantity: number;
-  total: number;
-  marketAppId: string;
-  marketHashName: string;
+  const payload = data?.data ?? data;
+  return {
+    listings: payload?.rgListings ?? [],
+    bMore: payload?.bMore ?? false,
+  };
 };
 
 const fetchMyListings = async (
   steamLoginSecure: string,
 ): Promise<SteamMarketListingData> => {
-  const count = 100;
-  let start = 0;
+  const queryData = await fetchRouteData(
+    "/market/activelistings/",
+    steamLoginSecure,
+  );
 
+  const findQuery = (name: string) =>
+    queryData.queries?.find((q: any) => q.queryKey?.[0] === name);
+
+  const listingEvents: any[] =
+    findQuery("listings")?.state?.data?.pages?.flatMap(
+      (p: any) => p.listings ?? [],
+    ) ?? [];
+
+  const buyOrders: any[] =
+    findQuery("buy_orders")?.state?.data?.pages?.flatMap(
+      (p: any) => p.buy_orders ?? [],
+    ) ?? [];
+
+  const seen = new Set<string>();
+  listingEvents.forEach((ev, i) =>
+    seen.add(String(ev.listing?.listingid ?? `idx${i}`)),
+  );
+
+  let offset = 50;
+
+  for (let page = 0; page < 100; page++) {
+    const { listings, bMore } = await fetchQueryListings(
+      steamLoginSecure,
+      offset,
+    );
+
+    let added = 0;
+
+    for (const ev of listings) {
+      const id = String(ev.listing?.listingid ?? `idx${listingEvents.length}`);
+
+      if (seen.has(id)) continue;
+
+      seen.add(id);
+      listingEvents.push(ev);
+      added++;
+    }
+
+    if (added === 0 || !bMore) break;
+
+    offset += 25;
+    await sleep(300);
+  }
+
+  listingEvents.sort(
+    (a, b) => (b.listing?.time_created ?? 0) - (a.listing?.time_created ?? 0),
+  );
+
+  const buyData = await fetchActionsData(
+    `/market/actions/?q=QueryMyBuyOrders&qp=${encodeURIComponent(
+      JSON.stringify([0, 50, false]),
+    )}`,
+    steamLoginSecure,
+  );
+
+  const buyPayload = buyData?.data ?? buyData;
+  const fetchedBuyOrders: any[] = buyPayload?.rgBuyOrders ?? [];
+
+  const assetsBucket: Record<string, Record<string, unknown>> = {};
   const allListings: Record<string, unknown>[] = [];
-  const allListingInfo: Record<string, unknown> = {};
-  const allAssets: Record<string, unknown> = {};
-  const allBuyOrders: Record<string, unknown>[] = [];
 
-  let totalCount = 0;
+  listingEvents.forEach((ev, index) => {
+    const listingId = String(ev.listing?.listingid ?? `idx${index}`);
+    const desc = ev.description ?? {};
+    const asset = { ...desc, ...(ev.listing?.asset ?? {}) };
 
-  do {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
+    assetsBucket[listingId] = asset;
 
-    let data: SteamMarketListingData;
+    allListings.push({
+      listingid: listingId,
+      price: ev.listing?.price ?? ev.listing?.converted_price ?? 0,
+      fee: ev.listing?.fee ?? ev.listing?.converted_fee ?? 0,
+      converted_price: ev.listing?.converted_price ?? ev.listing?.price ?? 0,
+      converted_fee: ev.listing?.converted_fee ?? ev.listing?.fee ?? 0,
+      market_hash_name: desc.market_hash_name,
+      market_name: desc.market_name,
+      name: desc.name,
+      asset,
+    });
+  });
 
-    try {
-      const response = await fetch(
-        `https://steamcommunity.com/market/mylistings/?query=&start=${start}&count=${count}&norender=1&l=russian`,
-        {
-          headers: {
-            Cookie: `steamLoginSecure=${steamLoginSecure}`,
-          },
-          signal: controller.signal,
-        },
-      );
-
-      if (!response.ok) {
-        throw new Error(`Steam listings failed: status=${response.status}`);
-      }
-
-      data = (await response.json()) as SteamMarketListingData;
-
-      if (start === 0) {
-        allBuyOrders.push(...asRecords(data.buy_orders));
-      }
-
-      if (data.success === false || data.success === 0) {
-        throw new Error("Steam rejected the market listings request");
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
-
-    totalCount = data.total_count ?? 0;
-
-    const listings = asRecords(data.listings);
-    const listingInfo = data.listinginfo ?? {};
-
-    if (listings.length > 0) {
-      allListings.push(...listings);
-    } else {
-      for (const [id, value] of Object.entries(listingInfo)) {
-        allListings.push({
-          ...(value as Record<string, unknown>),
-          listingid: id,
-        });
-      }
-    }
-
-    Object.assign(allListingInfo, listingInfo);
-
-    for (const [appId, contexts] of Object.entries(data.assets ?? {})) {
-      const existingContexts =
-        (allAssets[appId] as Record<string, unknown> | undefined) ?? {};
-
-      for (const [contextId, items] of Object.entries(
-        contexts as Record<string, unknown>,
-      )) {
-        const existingItems =
-          (existingContexts[contextId] as
-            | Record<string, unknown>
-            | undefined) ?? {};
-
-        Object.assign(existingItems, items as Record<string, unknown>);
-
-        existingContexts[contextId] = existingItems;
-      }
-
-      allAssets[appId] = existingContexts;
-    }
-
-    start += count;
-  } while (start < totalCount);
+  const allAssets: Record<string, unknown> = { "0": assetsBucket };
 
   return {
     success: true,
-    total_count: totalCount,
-    pagesize: count,
+    total_count: listingEvents.length,
     listings: allListings,
-    listinginfo: allListingInfo,
-    buy_orders: allBuyOrders,
+    listinginfo: {},
+    buy_orders: buyOrders.length > 0 ? buyOrders : fetchedBuyOrders,
     assets: allAssets,
-  } as SteamMarketListingData;
+  } as unknown as SteamMarketListingData;
 };
 
 const asRecords = (value: unknown): Record<string, unknown>[] => {
@@ -486,7 +579,7 @@ export const getMarketSellListings = async (
         );
 
   return Promise.all(
-    [...rawListings].reverse().map(async (listing, index) => {
+    rawListings.map(async (listing, index) => {
       const asset = getListingAsset(assets, listing);
       const assetReference =
         listing.asset && typeof listing.asset === "object"
@@ -495,12 +588,14 @@ export const getMarketSellListings = async (
 
       const marketAppId = String(asset?.appid ?? assetReference.appid ?? "753");
 
-      const appId =
-        marketAppId === "753"
-          ? String(asset?.asset_properties?.appid ?? 753)
-          : marketAppId;
+      const realAppId = String(
+        asset?.market_fee_app ??
+          assetReference.market_fee_app ??
+          asset?.asset_properties?.appid ??
+          (marketAppId === "753" ? 730 : marketAppId),
+      );
 
-      const game = await getGame(appId);
+      const game = await getGame(realAppId);
 
       const rawName =
         asset?.market_hash_name ??
@@ -522,7 +617,11 @@ export const getMarketSellListings = async (
 
       const sellerPrice = getNumber(listing.converted_price ?? listing.price);
 
-      const icon = asset?.icon_url_large ?? asset?.icon_url;
+      let icon = asset?.icon_url_large || asset?.icon_url;
+
+      if (!icon) {
+        icon = await getFallbackIcon(marketHashName, realAppId);
+      }
 
       return {
         id: String(listing.listingid ?? listing.id ?? index),
@@ -533,7 +632,7 @@ export const getMarketSellListings = async (
         imageUrl: icon
           ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
           : undefined,
-        appId,
+        appId: realAppId,
         marketAppId,
         marketHashName,
       };
@@ -551,6 +650,7 @@ export const getMarketBuyOrders = async (
   }
 
   const data = await fetchMyListings(steamLoginSecure);
+
   const rawOrders = asRecords(data.buy_orders);
 
   return Promise.all(
@@ -589,10 +689,19 @@ export const getMarketBuyOrders = async (
 
       const game = await getGame(marketAppId);
 
+      let icon = description.icon_url_large || description.icon_url;
+
+      if (!icon) {
+        icon = await getFallbackIcon(marketHashName, appId);
+      }
+
       return {
         id: String(order.buy_orderid ?? order.id ?? index),
         item: rawName.replace(/^\d+-/, ""),
         game: game.iconUrl ?? "",
+        iconUrl: icon
+          ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
+          : undefined,
         marketAppId,
         marketHashName,
         price,

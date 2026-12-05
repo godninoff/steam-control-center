@@ -38,10 +38,10 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "sell", label: "Лоты на продажу" },
   { id: "buy", label: "Лоты на покупку" },
   { id: "scanner", label: "Сканер" },
-  { id: "market", label: "Маркет" },
+  { id: "market", label: "Маркет CSGO сканер" },
   { id: "cases", label: "Кейсы" },
-  { id: "buyer", label: "Автопокупка" },
-  { id: "marketCsgo", label: "Маркет CSGO" },
+  { id: "buyer", label: "Автопокупка Маркет CSGO" },
+  { id: "marketCsgo", label: "Маркет CSGO продажи" },
 ];
 
 const formatPrice = (price: number) =>
