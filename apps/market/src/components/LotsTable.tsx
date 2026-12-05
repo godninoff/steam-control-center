@@ -1,16 +1,41 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useLots, type Lot } from "../hooks/useLots";
+import { useEffect, useMemo, useState } from "react";
+import { useLots } from "../hooks/useLots";
+import type { Lot } from "../hooks/useLots";
 import { getMarketHistory } from "../model/repository";
 import type { MarketHistoryItem } from "../model/types";
 
-const API = import.meta.env.VITE_API_URL ?? "http://localhost:4000";
+const IS_UAH = import.meta.env.VITE_UAH === "1";
 
-type SteamBuyOrder = {
-  buyOrderRub: number | null;
-  buyOrders: number[];
+type PriceCellProps = {
+  mine: number;
+  market: number | null;
 };
 
-type BookState = SteamBuyOrder | "loading" | "error";
+type PurchaseCellProps = PriceCellProps & {
+  prices: number[] | undefined;
+};
+
+type ColumnDef = {
+  label: string;
+  hint?: string;
+  align?: "right" | "center";
+};
+
+const CARD = "rounded-xl border border-slate-800 bg-[#0b1524]";
+const CELL = "px-5 py-4";
+const CELL_RIGHT = `${CELL} text-right`;
+const TABLE_HEAD =
+  "border-b border-slate-800 bg-slate-900/60 text-xs uppercase text-slate-500";
+const NUM = "tabular-nums";
+const MUTED = "text-slate-600";
+
+const ALIGN: Record<NonNullable<ColumnDef["align"]>, string> = {
+  right: "text-right",
+  center: "text-center",
+};
+
+const BADGE =
+  "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1";
 
 const formatPrice = (price: number) =>
   new Intl.NumberFormat("ru-RU", {
@@ -18,111 +43,94 @@ const formatPrice = (price: number) =>
     maximumFractionDigits: 2,
   }).format(price);
 
+const money = (price: number) => `${formatPrice(price)} ₽`;
+
+const pct = (base: number, target: number) =>
+  ((base / target - 1) * 100).toFixed(1);
+
+const marginPct = (base: number, target: number) =>
+  `${base >= target ? "+" : ""}${pct(base, target)}%`;
+
+const marginClass = (base: number, target: number) =>
+  base >= target ? "text-emerald-400" : "text-rose-400";
+
 const StatusBadge = ({ position }: { position: number }) => {
   if (!position) {
     return (
-      <span className="inline-flex items-center rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-400 ring-1 ring-slate-700">
+      <span className={`${BADGE} bg-slate-800 text-slate-400 ring-slate-700`}>
         Оффлайн
       </span>
     );
   }
   if (position === 1) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-400 ring-1 ring-emerald-500/30">
+      <span
+        className={`${BADGE} gap-1.5 bg-emerald-500/10 text-emerald-400 ring-emerald-500/30`}
+      >
         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
         Лот №1 — первым
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-full bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium text-sky-400 ring-1 ring-sky-500/30">
+    <span className={`${BADGE} bg-sky-500/10 text-sky-400 ring-sky-500/30`}>
       В очереди: #{position}
     </span>
   );
 };
 
-const PriceCell = ({
-  mine,
-  market,
-}: {
-  mine: number;
-  market: number | null;
-}) => {
+const PriceCell = ({ mine, market }: PriceCellProps) => {
   if (market == null) {
-    return <span className="text-slate-600">—</span>;
+    return <span className={MUTED}>—</span>;
   }
   const diff = mine - market;
   if (diff <= 0) {
     return (
-      <span className="font-semibold tabular-nums text-emerald-400">
-        {formatPrice(market)} ₽
+      <span className={`font-semibold ${NUM} text-emerald-400`}>
+        {money(market)}
       </span>
     );
   }
   return (
-    <span className="tabular-nums text-slate-400">
-      {formatPrice(market)} ₽
-      <span className="ml-1.5 text-xs text-rose-400">
-        +{formatPrice(diff)} ₽
-      </span>
+    <span className={NUM}>
+      {money(market)}
+      <span className="ml-1.5 text-xs text-rose-400">+{money(diff)}</span>
     </span>
   );
 };
 
-const pct = (a: number, b: number) => ((a / b - 1) * 100).toFixed(1);
-
-const PurchaseCell = ({
-  prices,
-  mine,
-  market,
-}: {
-  prices: number[] | undefined;
-  mine: number;
-  market: number | null;
-}) => {
+const PurchaseCell = ({ prices, mine, market }: PurchaseCellProps) => {
   if (!prices?.length) {
-    return <span className="text-slate-600">—</span>;
+    return <span className={MUTED}>—</span>;
   }
-  const avg = prices.reduce((s, p) => s + p, 0) / prices.length;
+  const avg = prices.reduce((sum, p) => sum + p, 0) / prices.length;
   return (
     <span className="flex flex-col items-end">
       {prices.map((p, i) => (
-        <span key={i} className="whitespace-nowrap tabular-nums text-slate-400">
-          {formatPrice(p)} ₽
+        <span key={i} className={`whitespace-nowrap ${NUM} text-slate-400`}>
+          {money(p)}
           <span
-            className={`ml-2 text-xs font-semibold ${
-              mine >= p ? "text-emerald-400" : "text-rose-400"
-            }`}
+            className={`ml-2 text-xs font-semibold ${marginClass(mine, p)}`}
           >
-            {mine >= p ? "+" : ""}
-            {pct(mine, p)}%
+            {marginPct(mine, p)}
           </span>
           {market != null && (
-            <span
-              className={`ml-1.5 text-xs ${
-                market >= p ? "text-emerald-400" : "text-rose-400"
-              }`}
-            >
-              {market >= p ? "+" : ""}
-              {pct(market, p)}%
+            <span className={`ml-1.5 text-xs ${marginClass(market, p)}`}>
+              {marginPct(market, p)}
             </span>
           )}
         </span>
       ))}
-      <span className="mt-0.5 whitespace-nowrap text-xs font-semibold tabular-nums text-slate-300">
-        ср. {formatPrice(avg)} ₽
-        <span
-          className={`ml-2 ${mine >= avg ? "text-emerald-400" : "text-rose-400"}`}
-        >
-          {mine >= avg ? "+" : ""}
-          {pct(mine, avg)}%
+      <span
+        className={`mt-0.5 whitespace-nowrap text-xs font-semibold ${NUM} text-slate-300`}
+      >
+        ср. {money(avg)}
+        <span className={`ml-2 ${marginClass(mine, avg)}`}>
+          {marginPct(mine, avg)}
         </span>
         {market != null && (
-          <span
-            className={`ml-1.5 ${market >= avg ? "text-emerald-400" : "text-rose-400"}`}
-          >
-            {market >= avg ? "+" : ""}
-            {pct(market, avg)}%
+          <span className={`ml-1.5 ${marginClass(market, avg)}`}>
+            {marginPct(market, avg)}
           </span>
         )}
       </span>
@@ -130,73 +138,33 @@ const PurchaseCell = ({
   );
 };
 
-const BuyOrderCell = ({
-  book,
-  lotPrice,
-}: {
-  book: BookState | undefined;
-  lotPrice: number;
-}) => {
-  if (!book) return <span className="text-slate-600">—</span>;
-  if (book === "loading")
-    return <span className="text-xs text-slate-500">загрузка…</span>;
-  if (book === "error")
-    return <span className="text-xs text-rose-400">ошибка Стима</span>;
-  if (!book.buyOrders.length)
-    return <span className="text-xs text-slate-600">Ордеров нет</span>;
-
-  const sorted = [...book.buyOrders].sort((a, b) => b - a);
-  const top = sorted[0];
-  const above = sorted.filter((p) => p >= lotPrice);
-  const diff = top - lotPrice;
-
-  return (
-    <span className="flex flex-col items-end">
-      {sorted.slice(0, 3).map((p, i) => {
-        const d = lotPrice - p;
-        return (
-          <span
-            key={i}
-            className="whitespace-nowrap tabular-nums text-slate-400"
-          >
-            {formatPrice(p)} ₽
-            <span
-              className={`ml-2 text-xs font-semibold ${
-                d >= 0 ? "text-emerald-400" : "text-rose-400"
-              }`}
-            >
-              {d >= 0 ? "+" : ""}
-              {formatPrice(d)} ₽
-            </span>
-          </span>
-        );
-      })}
-      <span
-        className={`mt-1 whitespace-nowrap text-xs font-semibold ${
-          diff >= 0 ? "text-rose-400" : "text-emerald-400"
-        }`}
-      >
-        {diff >= 0
-          ? `лот дороже верхнего ордера на ${formatPrice(diff)} ₽`
-          : `Стим даёт на ${formatPrice(-diff)} ₽ больше — выводить`}
-      </span>
-      {above.length > 0 && (
-        <span className="whitespace-nowrap text-xs text-emerald-400">
-          заявок ≥ вашей цены: {above.length}
-        </span>
-      )}
-    </span>
-  );
+const dateTs = (date: string): number => {
+  const m = date.match(/(\d{2})\.(\d{2})\.(\d{4}), (\d{2}):(\d{2}):(\d{2})/);
+  return m
+    ? new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +m[6]).getTime()
+    : 0;
 };
 
-export function LotsTable() {
+const COLUMNS: ColumnDef[] = [
+  { label: "Предмет" },
+  { label: "Моя цена на маркете КС", align: "right" },
+  {
+    label: "Мин. цена маркета КС",
+    hint: "в скобках: маржа моей цены к мин. цене",
+    align: "right",
+  },
+  {
+    label: "Покупка (Steam)",
+    hint: "первая цифра: моя цена к покупке · вторая: мин. цена к покупке",
+    align: "right",
+  },
+  { label: "Позиция", align: "center" },
+];
+
+export const LotsTable = () => {
   const { lots, error, reload } = useLots(30000);
   const [history, setHistory] = useState<MarketHistoryItem[]>([]);
   const [rate, setRate] = useState(1);
-  const [books, setBooks] = useState<Record<string, BookState>>({});
-  const requestedRef = useRef<Set<string>>(new Set());
-
-  const IS_UAH = import.meta.env.VITE_UAH === "1";
 
   useEffect(() => {
     const steamId = localStorage.getItem("steamId");
@@ -212,53 +180,10 @@ export function LotsTable() {
       .then((r) => r.json())
       .then((data) => {
         const uah = data.Valute?.UAH;
-        if (uah?.Value && uah.Nominal) {
-          setRate(uah.Value / uah.Nominal);
-        }
+        if (uah?.Value && uah.Nominal) setRate(uah.Value / uah.Nominal);
       })
       .catch(() => {});
   }, []);
-
-  // Стакан Стима по каждому предмету: по запросу за раз, с паузой 300 мс
-  useEffect(() => {
-    let cancelled = false;
-
-    (async () => {
-      for (const lot of lots) {
-        if (cancelled) break;
-        if (requestedRef.current.has(lot.name)) continue;
-        requestedRef.current.add(lot.name);
-
-        setBooks((prev) => ({ ...prev, [lot.name]: "loading" }));
-        try {
-          const res = await fetch(
-            `${API}/api/steam-buy-order?name=${encodeURIComponent(lot.name)}`,
-          );
-          const data = await res.json();
-          if (cancelled) break;
-          setBooks((prev) => ({
-            ...prev,
-            [lot.name]: data.error ? "error" : (data as SteamBuyOrder),
-          }));
-        } catch {
-          if (cancelled) break;
-          setBooks((prev) => ({ ...prev, [lot.name]: "error" }));
-        }
-        await new Promise((r) => setTimeout(r, 300));
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [lots]);
-
-  const dateTs = (d: string): number => {
-    const m = d.match(/(\d{2})\.(\d{2})\.(\d{4}), (\d{2}):(\d{2}):(\d{2})/);
-    return m
-      ? new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +m[6]).getTime()
-      : 0;
-  };
 
   const toRub = (item: MarketHistoryItem): number | null =>
     typeof item.received === "number" ? item.received * rate : null;
@@ -284,18 +209,37 @@ export function LotsTable() {
   }, [history, rate]);
 
   const totalValue = lots.reduce((sum, lot) => sum + lot.price, 0);
-  const cheapest = lots.filter((l) => l.position === 1).length;
+  const firstInQueue = lots.filter((lot) => lot.position === 1).length;
   const aboveMarket = lots.filter(
-    (l) => l.market_price != null && l.price > l.market_price,
+    (lot) => lot.market_price != null && lot.price > lot.market_price,
   ).length;
 
-  async function setMarketPrice(lot: Lot) {
+  const summary = [
+    { label: "Лотов", value: String(lots.length), valueClass: "text-white" },
+    {
+      label: "На сумму",
+      value: money(totalValue),
+      valueClass: `text-white ${NUM}`,
+    },
+    {
+      label: "Первые в очереди",
+      value: String(firstInQueue),
+      valueClass: "text-emerald-400",
+    },
+    {
+      label: "Выше рынка",
+      value: String(aboveMarket),
+      valueClass: "text-rose-400",
+    },
+  ];
+
+  const setMarketPrice = async (lot: Lot) => {
     if (!lot.market_price) return;
     const newPrice = Math.max(1, lot.market_price - 0.01);
     if (newPrice >= lot.price) return;
     await fetch(`/api/set-price/${lot.item_id}/${newPrice}`);
     reload();
-  }
+  };
 
   if (error) {
     return (
@@ -307,38 +251,18 @@ export function LotsTable() {
 
   return (
     <div className="space-y-4">
-      {/* Сводка */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-800 bg-[#0b1524] px-5 py-4">
-          <p className="text-xs uppercase tracking-wide text-slate-500">
-            Лотов
-          </p>
-          <p className="mt-1 text-2xl font-bold text-white">{lots.length}</p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0b1524] px-5 py-4">
-          <p className="text-xs uppercase tracking-wide text-slate-500">
-            На сумму
-          </p>
-          <p className="mt-1 text-2xl font-bold tabular-nums text-white">
-            {formatPrice(totalValue)} ₽
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0b1524] px-5 py-4">
-          <p className="text-xs uppercase tracking-wide text-slate-500">
-            Первые в очереди
-          </p>
-          <p className="mt-1 text-2xl font-bold text-emerald-400">{cheapest}</p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#0b1524] px-5 py-4">
-          <p className="text-xs uppercase tracking-wide text-slate-500">
-            Выше рынка
-          </p>
-          <p className="mt-1 text-2xl font-bold text-rose-400">{aboveMarket}</p>
-        </div>
+        {summary.map(({ label, value, valueClass }) => (
+          <div key={label} className={`${CARD} px-5 py-4`}>
+            <p className="text-xs uppercase tracking-wide text-slate-500">
+              {label}
+            </p>
+            <p className={`mt-1 text-2xl font-bold ${valueClass}`}>{value}</p>
+          </div>
+        ))}
       </div>
 
-      {/* Таблица */}
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0b1524]">
+      <div className={`overflow-x-auto ${CARD}`}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div>
             <h3 className="font-semibold text-white">Лоты market.csgo.com</h3>
@@ -365,40 +289,30 @@ export function LotsTable() {
             </p>
           </div>
         ) : (
-          <table className="w-full min-w-180 text-left text-sm">
-            <thead className="border-b border-slate-800 bg-slate-900/60 text-xs uppercase text-slate-500">
+          <table className="w-full min-w-170 text-left text-sm">
+            <thead className={TABLE_HEAD}>
               <tr>
-                <th className="px-5 py-4">Предмет</th>
-                <th className="px-5 py-4 text-right">Моя цена на маркете КС</th>
-                <th className="px-5 py-4 text-right">
-                  <div>Мин. цена маркета КС</div>
-                  <div className="mt-1 normal-case text-[13px] font-normal text-slate-600">
-                    в скобках: маржа моей цены к мин. цене
-                  </div>
-                </th>
-                <th className="px-5 py-4 text-right">
-                  <div>Покупка (Steam)</div>
-                  <div className="mt-1 normal-case text-[13px] font-normal text-slate-600">
-                    первая цифра: моя цена к покупке · вторая: мин. цена к
-                    покупке
-                  </div>
-                </th>
-                <th className="px-5 py-4 text-center">Позиция</th>
-                <th className="px-5 py-4 text-right">
-                  <div>Ордера Стима</div>
-                  <div className="mt-1 normal-case text-[13px] font-normal text-slate-600">
-                    зелёный плюс — ордер ниже вашей цены · «выводить» — ордер
-                    выше лота
-                  </div>
-                </th>
-                <th className="px-5 py-4"></th>
+                {COLUMNS.map(({ label, hint, align }) => (
+                  <th
+                    key={label}
+                    className={`${CELL} ${align ? ALIGN[align] : ""}`}
+                  >
+                    <div>{label}</div>
+                    {hint && (
+                      <div className="mt-1 text-[13px] font-normal normal-case text-slate-600">
+                        {hint}
+                      </div>
+                    )}
+                  </th>
+                ))}
+                <th className={CELL}></th>
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-800/80">
               {lots.map((lot) => (
                 <tr key={lot.id} className="transition hover:bg-slate-800/40">
-                  <td className="px-5 py-4">
+                  <td className={CELL}>
                     <div className="flex items-center gap-3">
                       <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-linear-to-br from-slate-800 to-slate-900 ring-1 ring-slate-700/60">
                         <img
@@ -412,7 +326,6 @@ export function LotsTable() {
                           }}
                         />
                       </div>
-
                       <a
                         href={lot.url}
                         target="_blank"
@@ -424,29 +337,28 @@ export function LotsTable() {
                     </div>
                   </td>
 
-                  <td className="px-5 py-4 text-right text-base font-bold tabular-nums text-white">
-                    {formatPrice(lot.price)} ₽
+                  <td
+                    className={`${CELL_RIGHT} text-base font-bold ${NUM} text-white`}
+                  >
+                    {money(lot.price)}
                   </td>
-                  <td className="px-5 py-4 text-right">
+                  <td className={CELL_RIGHT}>
                     <PriceCell
                       mine={lot.price}
                       market={lot.market_price ?? null}
                     />
                   </td>
-                  <td className="px-5 py-4 text-right">
+                  <td className={CELL_RIGHT}>
                     <PurchaseCell
                       prices={purchaseStats.get(lot.name)}
                       mine={lot.price}
                       market={lot.market_price ?? null}
                     />
                   </td>
-                  <td className="px-5 py-4 text-center">
+                  <td className={`${CELL} text-center`}>
                     <StatusBadge position={lot.position} />
                   </td>
-                  <td className="px-5 py-4 text-right">
-                    <BuyOrderCell book={books[lot.name]} lotPrice={lot.price} />
-                  </td>
-                  <td className="px-5 py-4 text-right">
+                  <td className={CELL_RIGHT}>
                     <button
                       type="button"
                       onClick={() => setMarketPrice(lot)}
@@ -466,4 +378,6 @@ export function LotsTable() {
       </div>
     </div>
   );
-}
+};
+
+export default LotsTable;
