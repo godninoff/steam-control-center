@@ -1,5 +1,9 @@
 import fs from "fs";
 import path from "path";
+import {
+  csgoMarketPriceAlarmItems,
+  updateCsgoMarketMinPrice,
+} from "./csgo-market-price-alarm-store";
 
 const DB_FILE = path.join(process.cwd(), "buyer-state.json");
 
@@ -31,6 +35,8 @@ const logs: BuyLogEntry[] = [];
 const seenLots = new Set<string>();
 let running = false;
 let balanceRub: number | null = null;
+
+let alarmRunning = false;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -136,6 +142,36 @@ const pollItem = async (item: WatchItem) => {
     if (item.bought >= item.count) break;
     await sleep(1200);
   }
+};
+
+const alarmLoop = async () => {
+  while (alarmRunning) {
+    for (const alarmItem of csgoMarketPriceAlarmItems) {
+      try {
+        const lots = await searchLots(alarmItem.csgoMarketHashName);
+        const minKop = lots.length
+          ? Math.min(...lots.map((l) => l.price))
+          : null;
+        if (minKop != null) {
+          updateCsgoMarketMinPrice(alarmItem.csgoMarketHashName, minKop / 100);
+        }
+      } catch (e: any) {
+        console.error(
+          "alarm price poll failed:",
+          alarmItem.csgoMarketHashName,
+          e?.message ?? e,
+        );
+      }
+      await sleep(500);
+    }
+    await sleep(POLL_INTERVAL_MS);
+  }
+};
+
+const startAlarmMonitor = () => {
+  if (alarmRunning) return;
+  alarmRunning = true;
+  alarmLoop();
 };
 
 const loop = async () => {
@@ -247,5 +283,6 @@ const loadState = () => {
 };
 
 loadState();
+startAlarmMonitor();
 
 export { startBuyer, stopBuyer, addItem, removeItem, updateItem, getStatus };

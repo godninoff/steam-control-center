@@ -10,12 +10,10 @@ import scannerRouter from "./routes/scanner";
 import scannerCatalogRouter from "./routes/scanner-catalog";
 import scannerPriceHistoryRouter from "./routes/scanner-price-history";
 import buyerRouter from "./routes/marketBuyer";
-import { startScannerHistoryWorker } from "./services/scanner-history-worker";
-import { startScannerCatalogWorker } from "./services/scanner-catalog-worker";
-
 import marketItemsRouter from "./routes/market-items";
 import casesRouter from "./routes/cases";
 import marketProxyRouter from "./routes/market-proxy";
+import csgoMarketPriceAlarmRouter from "./routes/csgo-market-price-alarm-routes";
 
 const app = express();
 
@@ -48,6 +46,7 @@ app.use("/api", marketItemsRouter);
 app.use("/api", casesRouter);
 app.use("/api", marketProxyRouter);
 app.use("/api", buyerRouter);
+app.use("/api/csgo-market-price-alarm", csgoMarketPriceAlarmRouter);
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`API running on http://localhost:${PORT}`);

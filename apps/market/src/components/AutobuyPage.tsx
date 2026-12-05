@@ -42,7 +42,7 @@ const parsePrice = (raw: string): number | null => {
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 
-export default function BuyerPage() {
+export default function AutobuyPage() {
   const [hashName, setHashName] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [count, setCount] = useState("");

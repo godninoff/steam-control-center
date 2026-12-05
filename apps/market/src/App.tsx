@@ -21,7 +21,8 @@ import { MarketTab } from "./components/market/MarketTab";
 import CasesPage from "./components/CasesPage";
 import { BuyOrdersTable } from "./components/BuyOrdersTable";
 import { LotsTable } from "./components/LotsTable";
-import BuyerPage from "./components/BuyerPage";
+import AutobuyPage from "./components/AutobuyPage";
+import MarketCSMonitorPrices from "./components/MarketCSMonitorPrices";
 
 type Tab =
   | "history"
@@ -31,7 +32,8 @@ type Tab =
   | "market"
   | "cases"
   | "buyer"
-  | "marketCsgo";
+  | "marketCsgo"
+  | "priceAlarm";
 
 const tabs: { id: Tab; label: string }[] = [
   { id: "history", label: "История" },
@@ -42,6 +44,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "cases", label: "Кейсы" },
   { id: "buyer", label: "Автопокупка Маркет CSGO" },
   { id: "marketCsgo", label: "Маркет CSGO продажи" },
+  { id: "priceAlarm", label: "Звонок по цене Маркет CSGO" },
 ];
 
 const formatPrice = (price: number) =>
@@ -266,7 +269,7 @@ const App = () => {
           )}
         </div>
       </div>
-      {activeTab === "buyer" && <BuyerPage />}
+      {activeTab === "buyer" && <AutobuyPage />}
       <div className={activeTab === "market" ? "" : "hidden"}>
         <MarketTab />
       </div>
@@ -276,6 +279,7 @@ const App = () => {
       </div>
 
       {activeTab === "cases" && <CasesPage />}
+      {activeTab === "priceAlarm" && <MarketCSMonitorPrices />}
 
       {activeTab === "scanner" && (
         <div className="space-y-4">
