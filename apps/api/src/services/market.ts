@@ -348,6 +348,7 @@ export const getMarketHistory = async (
   const items = await Promise.all(
     all.map(async (ev: any) => {
       const desc = ev.description ?? {};
+      const isSell = ev.event_type === 3;
       const marketAppId = String(desc.appid ?? "753");
       const appId =
         marketAppId === "753"
@@ -364,6 +365,11 @@ export const getMarketHistory = async (
         );
       }
 
+      const amount = isSell
+        ? Number(ev.purchase?.received_amount ?? 0)
+        : Number(ev.purchase?.paid_amount ?? 0) +
+          Number(ev.purchase?.paid_fee ?? 0);
+
       return {
         id: String(ev.listing?.listingid ?? ""),
         date: new Date(ev.time_event).toLocaleString("ru-RU"),
@@ -372,11 +378,8 @@ export const getMarketHistory = async (
           desc.market_hash_name ??
           `Asset ${ev.listing?.listingid}`,
         game,
-        type: ev.event_type === 3 ? ("sell" as const) : ("buy" as const),
-        received:
-          Number(
-            ev.purchase?.received_amount ?? ev.purchase?.paid_amount ?? 0,
-          ) / 100,
+        type: isSell ? ("sell" as const) : ("buy" as const),
+        received: amount / 100,
         imageUrl: icon
           ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
           : undefined,
