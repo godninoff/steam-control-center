@@ -774,17 +774,33 @@ export const bumpBuyOrder = async (
   marketAppId: string,
   marketHashName: string,
 ) => {
+  let name = marketHashName;
+  let appId = marketAppId;
+
+  if (!name) {
+    const orders = await getMarketBuyOrders(steamId);
+    const order = orders.find((o) => o.id === String(buyOrderId));
+
+    if (!order) {
+      throw new Error(`Buy order ${buyOrderId} not found`);
+    }
+
+    name = order.marketHashName;
+    appId = order.marketAppId;
+    if (!quantity) quantity = order.quantity;
+  }
+
   const fee = Math.max(1, Math.ceil(newPriceKop * 0.05));
   const total = newPriceKop + fee;
 
   const created = await steamFormPost(steamId, "CreateBuyOrder", [
     {
-      appid: Number(marketAppId),
-      market_hash_name: marketHashName,
+      appid: Number(appId),
+      market_hash_name: name,
       eCurrency: 18,
       price_total: total,
       quantity: quantity || 1,
-      tradefee_tax: fee,
+      tradefee_tax: 0,
       bSaveAddress: true,
     },
   ]);
