@@ -36,8 +36,6 @@ const seenLots = new Set<string>();
 let running = false;
 let balanceRub: number | null = null;
 
-let alarmRunning = false;
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const getBalance = async (): Promise<number | null> => {
@@ -144,34 +142,29 @@ const pollItem = async (item: WatchItem) => {
   }
 };
 
-const alarmLoop = async () => {
-  while (alarmRunning) {
-    for (const alarmItem of csgoMarketPriceAlarmItems) {
-      try {
-        const lots = await searchLots(alarmItem.csgoMarketHashName);
-        const minKop = lots.length
-          ? Math.min(...lots.map((l) => l.price))
-          : null;
-        if (minKop != null) {
-          updateCsgoMarketMinPrice(alarmItem.csgoMarketHashName, minKop / 100);
-        }
-      } catch (e: any) {
-        console.error(
-          "alarm price poll failed:",
-          alarmItem.csgoMarketHashName,
-          e?.message ?? e,
-        );
+const pollAlarms = async () => {
+  for (const alarmItem of csgoMarketPriceAlarmItems) {
+    try {
+      const lots = await searchLots(alarmItem.csgoMarketHashName);
+      const minKop = lots.length ? Math.min(...lots.map((l) => l.price)) : null;
+      if (minKop != null) {
+        updateCsgoMarketMinPrice(alarmItem.csgoMarketHashName, minKop / 100);
       }
-      await sleep(500);
+    } catch (e: any) {
+      console.error(
+        "alarm price poll failed:",
+        alarmItem.csgoMarketHashName,
+        e?.message ?? e,
+      );
     }
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(500);
   }
 };
 
-const startAlarmMonitor = () => {
-  if (alarmRunning) return;
-  alarmRunning = true;
-  alarmLoop();
+const startAlwaysPollAlarms = () => {
+  setInterval(async () => {
+    await pollAlarms();
+  }, POLL_INTERVAL_MS);
 };
 
 const loop = async () => {
@@ -198,7 +191,7 @@ const loop = async () => {
 
       logs.splice(200);
     } catch {
-      // внешний сбой — ждём следующей итерации
+      await sleep(1000);
     }
     await sleep(POLL_INTERVAL_MS);
   }
@@ -283,6 +276,6 @@ const loadState = () => {
 };
 
 loadState();
-startAlarmMonitor();
+startAlwaysPollAlarms();
 
 export { startBuyer, stopBuyer, addItem, removeItem, updateItem, getStatus };

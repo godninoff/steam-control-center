@@ -1,4 +1,4 @@
-import { getSteamSession } from "./steam-session";
+import { getSteamSession, getSteamSessionId } from "./steam-session";
 
 type SteamGame = {
   iconUrl?: string;
@@ -713,4 +713,91 @@ export const getMarketBuyOrders = async (
       };
     }),
   );
+};
+
+const steamFormPost = async (
+  steamId: string,
+  method: string,
+  params: unknown[],
+) => {
+  const steamLoginSecure = getSteamSession(steamId);
+  const sessionId = getSteamSessionId(steamId);
+
+  if (!steamLoginSecure || !sessionId) {
+    throw new Error("Steam session not found");
+  }
+
+  const response = await fetch("https://steamcommunity.com/market/actions", {
+    method: "POST",
+    headers: {
+      Cookie: `steamLoginSecure=${steamLoginSecure}; sessionid=${sessionId}`,
+      "Content-Type": "application/json; charset=utf-8",
+      Origin: "https://steamcommunity.com",
+      Referer: "https://steamcommunity.com/market",
+      "X-Requested-With": "XMLHttpRequest",
+      "x-valve-request-type": "mutationAction",
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+    },
+    body: JSON.stringify({ m: method, mp: params }),
+  });
+
+  const raw = await response.text();
+  console.log(
+    `[steam ${method}] status=${response.status} raw="${raw.slice(0, 300)}"`,
+  );
+
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error(
+      `Steam ${method}: status=${response.status}, body="${raw.slice(0, 300)}"`,
+    );
+  }
+
+  if (data?.success !== 1) {
+    throw new Error(JSON.stringify(data));
+  }
+
+  return data;
+};
+
+export const cancelBuyOrder = async (steamId: string, buyOrderId: string) =>
+  steamFormPost(steamId, "CancelBuyOrder", [buyOrderId]);
+
+export const bumpBuyOrder = async (
+  steamId: string,
+  buyOrderId: string,
+  newPriceKop: number,
+  quantity: number,
+  marketAppId: string,
+  marketHashName: string,
+) => {
+  const fee = Math.max(1, Math.ceil(newPriceKop * 0.05));
+  const total = newPriceKop + fee;
+
+  const created = await steamFormPost(steamId, "CreateBuyOrder", [
+    {
+      appid: Number(marketAppId),
+      market_hash_name: marketHashName,
+      eCurrency: 18,
+      price_total: total,
+      quantity: quantity || 1,
+      tradefee_tax: fee,
+      bSaveAddress: true,
+    },
+  ]);
+
+  const newOrderId = String(
+    created?.data?.buy_orderid ?? created?.buy_orderid ?? "",
+  );
+
+  if (!newOrderId) {
+    throw new Error(JSON.stringify(created));
+  }
+
+  await steamFormPost(steamId, "CancelBuyOrder", [buyOrderId]);
+
+  return { ok: true, buyOrderId: newOrderId };
 };

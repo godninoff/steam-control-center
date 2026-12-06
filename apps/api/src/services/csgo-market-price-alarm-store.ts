@@ -1,39 +1,55 @@
 import fs from "fs";
+import path from "path";
 
-type CsgoMarketPriceAlarmItem = {
+const DB_FILE = path.join(process.cwd(), "csgo-market-price-alarm-state.json");
+
+export type CsgoMarketPriceAlarmItem = {
   csgoMarketHashName: string;
   alarmIfCsgoMarketPriceBelowRub: number;
   csgoMarketMinPriceRub: number | null;
   bellRingPendingAck: boolean;
 };
 
-const CSGO_MARKET_PRICE_ALARM_FILE = "csgo-market-price-alarm-items.json";
+const items: CsgoMarketPriceAlarmItem[] = [];
 
-const csgoMarketPriceAlarmItems: CsgoMarketPriceAlarmItem[] = fs.existsSync(
-  CSGO_MARKET_PRICE_ALARM_FILE,
-)
-  ? JSON.parse(fs.readFileSync(CSGO_MARKET_PRICE_ALARM_FILE, "utf8"))
-  : [];
+export const csgoMarketPriceAlarmItems = items;
 
-const saveCsgoMarketPriceAlarmItems = () =>
-  fs.writeFileSync(
-    CSGO_MARKET_PRICE_ALARM_FILE,
-    JSON.stringify(csgoMarketPriceAlarmItems),
-  );
+export const saveCsgoMarketPriceAlarmItems = () => {
+  try {
+    fs.writeFileSync(DB_FILE, JSON.stringify({ items }), "utf-8");
+  } catch (e) {
+    console.error("save alarm state failed:", e);
+  }
+};
+
+const loadState = () => {
+  try {
+    if (!fs.existsSync(DB_FILE)) return;
+    const raw = fs.readFileSync(DB_FILE, "utf-8");
+    const parsed = JSON.parse(raw);
+    for (const it of parsed.items ?? []) items.push(it);
+    console.log(`alarm: loaded ${items.length} items from disk`);
+  } catch (e) {
+    console.error("load alarm state failed:", e);
+  }
+};
 
 export const updateCsgoMarketMinPrice = (
   csgoMarketHashName: string,
-  csgoMarketMinPriceRub: number,
+  priceRub: number,
 ) => {
-  const alarmItem = csgoMarketPriceAlarmItems.find(
-    (item) => item.csgoMarketHashName === csgoMarketHashName,
-  );
-  if (!alarmItem) return;
-  alarmItem.csgoMarketMinPriceRub = csgoMarketMinPriceRub;
-  if (csgoMarketMinPriceRub <= alarmItem.alarmIfCsgoMarketPriceBelowRub)
-    alarmItem.bellRingPendingAck = true;
-  saveCsgoMarketPriceAlarmItems();
+  const it = items.find((x) => x.csgoMarketHashName === csgoMarketHashName);
+  if (!it) return;
+
+  const prevPrice = it.csgoMarketMinPriceRub;
+  const threshold = it.alarmIfCsgoMarketPriceBelowRub;
+
+  if (prevPrice != null && prevPrice < threshold && priceRub >= threshold) {
+    it.bellRingPendingAck = true;
+    saveCsgoMarketPriceAlarmItems();
+  }
+
+  it.csgoMarketMinPriceRub = priceRub;
 };
 
-export { csgoMarketPriceAlarmItems, saveCsgoMarketPriceAlarmItems };
-export type { CsgoMarketPriceAlarmItem };
+loadState();

@@ -1,271 +1,272 @@
 import { useEffect, useState } from "react";
 import type { BuyOrder } from "../model/types";
+import {
+  bumpBuyOrder,
+  cancelBuyOrder,
+  fetchMarketPrices,
+  fetchRate,
+  fetchSteamPrices,
+  type MarketInfo,
+  type SteamInfo,
+} from "../model/buy-orders";
+import {
+  PricePairCell,
+  DiffCell,
+  formatPrice,
+  type PricePair,
+} from "../helpers/buy-orders-table";
 
-const API = "http://localhost:4000";
+const PANEL = "overflow-x-auto rounded-xl border border-slate-800 bg-[#0b1524]";
+const PANEL_HEADER =
+  "flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-4";
+const REFRESH_BUTTON =
+  "rounded-lg bg-[#1b2838] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#2a475e] disabled:cursor-not-allowed disabled:opacity-50";
+const THEAD =
+  "border-b border-slate-800 bg-slate-900/60 text-xs uppercase text-slate-500";
+const EMPTY = "px-5 py-12 text-center text-sm text-slate-500";
+const LINK = "font-medium text-slate-200 transition hover:text-emerald-400";
+const GAME_IMG = "h-8 w-auto rounded";
+const ROW = "transition hover:bg-slate-800/50";
+const CELL = "px-5 py-4";
+const CELL_RIGHT = "px-5 py-4 text-right";
+const PAIR_RUB = "text-xs tabular-nums text-slate-500";
+const TOTAL_UAH = "font-semibold tabular-nums text-emerald-400";
+const TOTAL_RUB = "text-xs tabular-nums text-slate-400";
+const PRICE_TEXT = "text-right text-slate-300";
+const ACTION_BUTTON =
+  "rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 transition hover:border-emerald-500 hover:text-emerald-400 disabled:opacity-40";
 
-type MarketInfo = {
-  marketPriceRub: number | null;
-  marketBuyOrderRub: number | null;
+const placeInSteam = (buyOrders: number[], myPriceRub: number) => {
+  const above = buyOrders.filter((price) => price > myPriceRub);
+  return { place: above.length + 1, top: buyOrders[0] ?? null };
 };
 
-type SteamInfo = {
-  steamPriceRub: number | null;
+const savedRate = () => {
+  const value = parseFloat(localStorage.getItem("marketRate") ?? "");
+  return Number.isFinite(value) ? value : null;
 };
 
-const formatPrice = (price: number) =>
-  new Intl.NumberFormat("ru-RU", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(price);
+const PlaceCell = ({
+  place,
+  topPair,
+}: {
+  place: number;
+  topPair: PricePair;
+}) => (
+  <td className={`${CELL_RIGHT} whitespace-nowrap`}>
+    <div className="tabular-nums text-slate-300">
+      {place > 0 ? `${place}-е` : "—"}
+    </div>
+    <div className={PAIR_RUB}>
+      {place === 1
+        ? "твой сверху"
+        : topPair
+          ? `топ: ${formatPrice(topPair.uah)} ₴ / ${formatPrice(topPair.rub)} ₽`
+          : "—"}
+    </div>
+  </td>
+);
 
-export function BuyOrdersTable({ orders }: { orders: BuyOrder[] }) {
-  const [rate, setRate] = useState<number | null>(() => {
-    const saved = parseFloat(localStorage.getItem("marketRate") ?? "");
-    return Number.isFinite(saved) ? saved : null;
-  });
+const BuyOrdersTable = ({
+  orders,
+  steamId,
+}: {
+  orders: BuyOrder[];
+  steamId: string;
+}) => {
+  const [rate, setRate] = useState<number | null>(savedRate);
   const [rateError, setRateError] = useState(false);
   const [marketData, setMarketData] = useState<Record<string, MarketInfo>>({});
   const [steamData, setSteamData] = useState<Record<string, SteamInfo>>({});
-  const [marketLoading, setMarketLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     if (rate !== null) return;
 
-    fetch(`${API}/api/steam-rate`)
-      .then((r) => {
-        if (!r.ok) throw new Error("failed");
-        return r.json();
-      })
-      .then((data) => {
-        const value =
-          typeof data.marketRate === "number" && data.marketRate > 0
-            ? data.marketRate
-            : typeof data.steamRate === "number" && data.steamRate > 0
-              ? data.steamRate
-              : typeof data.rate === "number" && data.rate > 0
-                ? data.rate
-                : null;
-
-        if (value != null) {
-          setRate(value);
-          localStorage.setItem("marketRate", String(value));
-        } else {
-          setRateError(true);
-        }
+    fetchRate()
+      .then((value) => {
+        if (value == null) return setRateError(true);
+        setRate(value);
+        localStorage.setItem("marketRate", String(value));
       })
       .catch(() => setRateError(true));
   }, []);
 
-  const loadMarket = () => {
-    if (orders.length === 0 || marketLoading) return;
-    setMarketLoading(true);
+  const loadPrices = () => {
+    if (orders.length === 0 || loading) return;
+    setLoading(true);
 
-    const names = orders.map((o) => o.marketHashName);
-
-    // Маркет: один запрос на все ордера
-    const marketFetch = fetch(`${API}/api/market-prices`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ names }),
-    })
-      .then((r) => r.json())
-      .then((data) => {
-        const map: Record<string, MarketInfo> = {};
-        for (const item of data.items ?? []) {
-          map[item.marketHashName] = {
-            marketPriceRub: item.marketPriceRub,
-            marketBuyOrderRub: item.marketBuyOrderRub,
-          };
-        }
-        setMarketData(map);
-      })
-      .catch(() => {});
-
-    // Стим: цена = минимальный лот из автобая, по запросу на предмет
-    const steamFetch = Promise.all(
-      orders.map((o) =>
-        fetch(
-          `${API}/api/steam-buy-order?name=${encodeURIComponent(o.marketHashName)}`,
-        )
-          .then((r) => r.json())
-          .then((d) => {
-            const buyOrders: number[] = d.buyOrders ?? [];
-            const top = buyOrders[0] ?? d.buyOrderRub ?? null;
-            return [o.marketHashName, top] as const;
-          })
-          .catch(() => [o.marketHashName, null] as const),
+    Promise.all([
+      fetchMarketPrices(orders.map((o) => o.marketHashName)).then(
+        setMarketData,
       ),
-    ).then((results) => {
-      const map: Record<string, SteamInfo> = {};
-      for (const [name, price] of results) {
-        map[name] = { steamPriceRub: price };
-      }
-      setSteamData(map);
-    });
-
-    Promise.all([marketFetch, steamFetch]).finally(() =>
-      setMarketLoading(false),
-    );
+      fetchSteamPrices(orders).then(setSteamData),
+    ]).finally(() => setLoading(false));
   };
 
   const hasData =
     Object.keys(steamData).length > 0 || Object.keys(marketData).length > 0;
 
+  const toPair = (rub: number | null | undefined): PricePair =>
+    rub != null && rate != null ? { uah: rub / rate, rub } : null;
+
+  const runAction = (id: string, fn: () => Promise<unknown>) => {
+    if (busyId != null) return;
+    setBusyId(id);
+    void (async () => {
+      try {
+        await fn();
+        await loadPrices();
+      } catch {
+        // показ фейла — на твой вкус
+      } finally {
+        setBusyId(null);
+      }
+    })();
+  };
+
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0b1524]">
-      <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
+    <div className={PANEL}>
+      <div className={PANEL_HEADER}>
         <h3 className="font-semibold text-white">Активные заявки на покупку</h3>
         <button
           type="button"
-          onClick={loadMarket}
-          disabled={marketLoading || orders.length === 0}
-          className="rounded-lg bg-[#1b2838] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#2a475e] disabled:cursor-not-allowed disabled:opacity-50"
+          onClick={loadPrices}
+          disabled={loading || orders.length === 0}
+          className={REFRESH_BUTTON}
         >
-          {marketLoading
-            ? "Загрузка…"
-            : hasData
-              ? "Освежить цены"
-              : "Проверить цены"}
+          {loading ? "Загрузка…" : hasData ? "Освежить цены" : "Проверить цены"}
         </button>
       </div>
 
-      <table className="w-full min-w-170 text-left text-sm">
-        <thead className="border-b border-slate-800 bg-slate-900/60 text-xs uppercase text-slate-500">
+      <table className="w-full min-w-190 text-left text-sm">
+        <thead className={THEAD}>
           <tr>
-            <th className="px-5 py-4">Предмет</th>
-            <th className="px-5 py-4">Игра / приложение</th>
-            <th className="px-5 py-4 text-right">Цена за шт.</th>
-            <th className="px-5 py-4 text-right">Сумма</th>
+            <th className={CELL}>Предмет</th>
+            <th className={CELL}>Игра / приложение</th>
+            <th className={CELL_RIGHT}>Цена за шт.</th>
+            <th className={CELL_RIGHT}>Сумма</th>
             {hasData && (
               <>
-                <th className="px-5 py-4 text-right">Стим</th>
-                <th className="px-5 py-4 text-right">Маркет</th>
-                <th className="px-5 py-4 text-right">Разница (Стим)</th>
+                <th className={CELL_RIGHT}>Стим</th>
+                <th className={CELL_RIGHT}>Маркет</th>
+                <th className={CELL_RIGHT}>Разница (Стим)</th>
+                <th className={CELL_RIGHT}>Место</th>
+                <th className={CELL_RIGHT}>Действия</th>
               </>
             )}
           </tr>
         </thead>
+
         <tbody className="divide-y divide-slate-800/80">
           {orders.map((order) => {
-            const orderRub = rate != null ? order.price * rate : null;
             const steam = steamData[order.marketHashName];
-            const info = marketData[order.marketHashName];
+            const steamRub = steam?.steamPriceRub ?? null;
 
-            // разница по Стиму: цена Стима минус мой ордер
-            const diffRub =
-              steam?.steamPriceRub != null && orderRub != null
-                ? steam.steamPriceRub - orderRub
+            const myPriceRub = rate != null ? order.price * rate : null;
+
+            const placeInfo =
+              steam && steam.buyOrders.length > 0 && myPriceRub != null
+                ? placeInSteam(steam.buyOrders, myPriceRub)
                 : null;
-            const diffUah =
-              rate != null && diffRub != null ? diffRub / rate : null;
-            const diffPercent =
-              diffRub != null && orderRub != null && orderRub > 0
-                ? (diffRub / orderRub) * 100
+
+            const totalPair =
+              rate != null
+                ? { uah: order.total, rub: order.total * rate }
+                : null;
+
+            const diff =
+              rate != null &&
+              steamRub != null &&
+              myPriceRub != null &&
+              myPriceRub > 0
+                ? {
+                    uah: (steamRub - myPriceRub) / rate,
+                    rub: steamRub - myPriceRub,
+                    percent: ((steamRub - myPriceRub) / myPriceRub) * 100,
+                  }
                 : null;
 
             return (
-              <tr key={order.id} className="transition hover:bg-slate-800/50">
-                <td className="px-5 py-4">
+              <tr key={order.id} className={ROW}>
+                <td className={CELL}>
                   <a
                     href={`https://steamcommunity.com/market/listings/${order.marketAppId}/${encodeURIComponent(order.marketHashName)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-medium text-slate-200 transition hover:text-emerald-400"
-                    onClick={(event) => event.stopPropagation()}
+                    className={LINK}
                   >
                     {order.item}
                   </a>
                 </td>
-                <td className="px-5 py-4">
+                <td className={CELL}>
                   {order.game && (
                     <a
                       href={`https://store.steampowered.com/app/${order.marketAppId}/`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={(event) => event.stopPropagation()}
                     >
-                      <img
-                        src={order.game}
-                        alt=""
-                        className="h-8 w-auto rounded"
-                      />
+                      <img src={order.game} alt="" className={GAME_IMG} />
                     </a>
                   )}
                 </td>
-                <td className="px-5 py-4 text-right text-slate-300">
-                  {formatPrice(order.price)}
-                </td>
+                <td className={PRICE_TEXT}>{formatPrice(order.price)}</td>
 
-                {/* Сумма: гривны сверху, рубли снизу */}
-                <td className="px-5 py-4 text-right">
-                  <div className="font-semibold tabular-nums text-emerald-400">
-                    {formatPrice(order.total)} ₴
-                  </div>
-                  <div className="text-xs tabular-nums text-slate-400">
-                    {orderRub != null
-                      ? `${formatPrice(order.total * rate!)} ₽`
-                      : "—"}
+                <td className={CELL_RIGHT}>
+                  <div className={TOTAL_UAH}>{formatPrice(order.total)} ₴</div>
+                  <div className={TOTAL_RUB}>
+                    {totalPair ? `${formatPrice(totalPair.rub)} ₽` : "—"}
                   </div>
                 </td>
 
                 {hasData && (
                   <>
-                    {/* Стим: гривны сверху, рубли снизу */}
-                    <td className="px-5 py-4 text-right">
-                      <div className="tabular-nums text-slate-300">
-                        {steam?.steamPriceRub != null && rate != null
-                          ? `${formatPrice(steam.steamPriceRub / rate)} ₴`
-                          : "—"}
-                      </div>
-                      <div className="text-xs tabular-nums text-slate-500">
-                        {steam?.steamPriceRub != null
-                          ? `${formatPrice(steam.steamPriceRub)} ₽`
-                          : "—"}
-                      </div>
-                    </td>
-
-                    {/* Маркет: гривны сверху, рубли снизу */}
-                    <td className="px-5 py-4 text-right">
-                      <div className="tabular-nums text-slate-300">
-                        {info?.marketPriceRub != null && rate != null
-                          ? `${formatPrice(info.marketPriceRub / rate)} ₴`
-                          : "—"}
-                      </div>
-                      <div className="text-xs tabular-nums text-slate-500">
-                        {info?.marketPriceRub != null
-                          ? `${formatPrice(info.marketPriceRub)} ₽`
-                          : "—"}
-                      </div>
-                    </td>
-
-                    {/* Разница по Стиму: гривны сверху, рубли и % снизу */}
-                    <td
-                      className="whitespace-nowrap px-5 py-4 text-right font-semibold tabular-nums"
-                      style={{
-                        color:
-                          diffRub == null
-                            ? undefined
-                            : diffRub > 0
-                              ? "#22c550"
-                              : "#ef4444",
-                      }}
-                    >
-                      {diffRub != null && diffUah != null ? (
-                        <>
-                          <div>
-                            {diffUah > 0 ? "+" : ""}
-                            {formatPrice(diffUah)} ₴
-                          </div>
-                          <div className="text-xs font-normal text-slate-500">
-                            {diffRub > 0 ? "+" : ""}
-                            {formatPrice(diffRub)} ₽ ·{" "}
-                            {diffPercent! > 0 ? "+" : ""}
-                            {diffPercent!.toFixed(2)}%
-                          </div>
-                        </>
-                      ) : (
-                        "—"
+                    <PricePairCell pair={toPair(steamRub)} />
+                    <PricePairCell
+                      pair={toPair(
+                        marketData[order.marketHashName]?.marketPriceRub,
                       )}
+                    />
+                    <DiffCell diff={diff} />
+                    <PlaceCell
+                      place={placeInfo?.place ?? 0}
+                      topPair={toPair(placeInfo?.top ?? null)}
+                    />
+                    <td className={CELL_RIGHT}>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          className={ACTION_BUTTON}
+                          disabled={busyId != null}
+                          onClick={() =>
+                            runAction(order.id, () =>
+                              bumpBuyOrder(
+                                order.id,
+                                steamId,
+                                Math.round(
+                                  ((placeInfo?.top ?? order.price) + 0.01) *
+                                    100,
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          {busyId === order.id ? "…" : "+1 коп."}
+                        </button>
+                        <button
+                          type="button"
+                          className={ACTION_BUTTON}
+                          disabled={busyId != null}
+                          onClick={() =>
+                            runAction(order.id, () =>
+                              cancelBuyOrder(order.id, steamId),
+                            )
+                          }
+                        >
+                          Снять
+                        </button>
+                      </div>
                     </td>
                   </>
                 )}
@@ -276,9 +277,7 @@ export function BuyOrdersTable({ orders }: { orders: BuyOrder[] }) {
       </table>
 
       {orders.length === 0 && (
-        <div className="px-5 py-12 text-center text-sm text-slate-500">
-          Активных заявок на покупку нет
-        </div>
+        <div className={EMPTY}>Активных заявок на покупку нет</div>
       )}
 
       {rateError && (
@@ -289,4 +288,6 @@ export function BuyOrdersTable({ orders }: { orders: BuyOrder[] }) {
       )}
     </div>
   );
-}
+};
+
+export default BuyOrdersTable;
