@@ -5,9 +5,14 @@ import {
   getMarketHistory,
   bumpBuyOrder,
   cancelBuyOrder,
-} from "../services/market";
+} from "../steam-market";
 
 const router = Router();
+
+router.use((req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
 router.get("/market/history", async (req, res) => {
   const steamId = req.query.steamId;

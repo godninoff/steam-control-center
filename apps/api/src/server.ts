@@ -36,6 +36,7 @@ app.use(
   }),
 );
 
+app.disable("etag");
 app.use("/auth", authRouter);
 app.use("/api", steamSessionRouter);
 app.use("/api", marketRouter);

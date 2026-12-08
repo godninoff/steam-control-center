@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { getSteamSession } from "../services/steam-session";
 
 const router = Router();
 
@@ -213,13 +214,19 @@ router.get("/cases/inventory-counts", async (req, res) => {
       }
     }
 
-    const url = `https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=1000`;
+    // кука из подключённой сессии (расширение шлёт её в /api/steam/session)
+    const steamLoginSecure = getSteamSession(steamId);
+
+    const url = `https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=2000`;
     const r = await fetch(url, {
       headers: {
         "User-Agent": UA,
         Accept: "application/json",
         "Accept-Language": "en-US,en;q=0.9",
         Referer: `https://steamcommunity.com/profiles/${steamId}/inventory`,
+        ...(steamLoginSecure
+          ? { Cookie: `steamLoginSecure=${steamLoginSecure}` }
+          : {}),
       },
     });
 
