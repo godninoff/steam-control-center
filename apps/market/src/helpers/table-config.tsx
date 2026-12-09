@@ -48,20 +48,17 @@ export const historyColumns: Column<MarketHistoryItem>[] = [
     key: "game",
     label: "Игра",
     align: "text-left",
-    render: (i) => (
-      <div className="flex items-center gap-2">
-        {i.game.iconUrl && (
-          <img
-            src={i.game.iconUrl}
-            alt={i.game.name}
-            className="h-12 w-12 rounded object-contain"
-          />
-        )}
-
-        <span className="text-slate-400">{i.game.name}</span>
-      </div>
-    ),
+    render: (i) =>
+      i.gameIconUrl ? (
+        <img
+          src={i.gameIconUrl}
+          alt={i.game}
+          loading="lazy"
+          className="h-8 w-auto rounded"
+        />
+      ) : null,
   },
+
   {
     key: "calculator",
     label: "Калькулятор",

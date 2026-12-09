@@ -1,23 +1,6 @@
-type SteamGame = { iconUrl?: string };
+import { SteamAsset } from "../types/steam-market";
 
-export type SteamAsset = {
-  id?: string;
-  unowned_id?: string;
-  name?: string;
-  market_name?: string;
-  market_hash_name?: string;
-  type?: string;
-  icon_url?: string;
-  icon_url_large?: string;
-  appid?: number | string;
-  market_fee_app?: number | string;
-  contextid?: string;
-  unowned_contextid?: string;
-  classid?: string;
-  instanceid?: string;
-  descriptions?: Array<{ value?: string; name?: string; type?: string }>;
-  asset_properties?: { appid?: number | string };
-};
+type SteamGame = { iconUrl?: string };
 
 const gamesCache = new Map<string, SteamGame>();
 const iconCache = new Map<string, string | undefined>();
@@ -110,7 +93,7 @@ export const resolve = async (
   return { game, imageUrl: iconUrl(resolved) };
 };
 
-export const realAppId = (asset?: Record<string, unknown> | null): string => {
+export const realAppId = (asset?: SteamAsset | null) => {
   if (!asset) return "753";
 
   const marketAppId = String(asset.appid ?? "753");

@@ -7,7 +7,8 @@ export type MarketHistoryItem = {
   id: string;
   date: string;
   item: string;
-  game: Game;
+  game: string;
+  gameIconUrl: string;
   type: "buy" | "sell";
   price: number;
   fee: number;

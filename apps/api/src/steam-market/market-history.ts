@@ -1,86 +1,117 @@
-import { getQueryAction, getRouteData, sleep } from "./steam-client";
-import { num, resolve } from "./market-utils";
+import { getQueryAction, sleep } from "./steam-client";
+import { num } from "./market-utils";
+import type {
+  HistoryPage,
+  MarketHistoryItem,
+  MarketHistoryResult,
+  QueryMyHistoryResponse,
+  SteamAsset,
+  SteamDescription,
+  SteamMarketEvent,
+} from "../types/steam-market";
 
-const deepEvents = (value: unknown): any[] => {
-  const out: any[] = [];
+const HISTORY_PAGE_SIZE = 50;
 
-  const visit = (v: unknown): void => {
-    if (Array.isArray(v)) {
-      if (
-        v.length > 0 &&
-        v.every(
-          (e) =>
-            e &&
-            typeof e === "object" &&
-            "time_event" in (e as Record<string, unknown>),
-        )
-      ) {
-        out.push(...(v as any[]));
-        return;
+const keyOf = (ev: SteamMarketEvent): string =>
+  [
+    ev.listing?.listingid ?? ev.purchase?.purchaseid ?? "none",
+    ev.event_type,
+    ev.time_event,
+  ].join(":");
+
+const collectAssets = (
+  data: QueryMyHistoryResponse["data"],
+): Map<string, SteamAsset> => {
+  const assets = new Map<string, SteamAsset>();
+
+  if (!data?.assets) return assets;
+
+  for (const ctx of Object.values(data.assets)) {
+    for (const bucket of Object.values(ctx)) {
+      for (const [assetId, asset] of Object.entries(bucket)) {
+        if (asset) assets.set(assetId, asset);
       }
-      for (const e of v) visit(e);
-      return;
     }
+  }
 
-    if (!v || typeof v !== "object") return;
-
-    for (const e of Object.values(v)) visit(e);
-  };
-
-  visit(value);
-  return out;
+  return assets;
 };
 
-const keyOf = (ev: any): string =>
-  String(
-    ev?.listing?.listingid ??
-      ev?.purchase?.purchaseid ??
-      JSON.stringify(ev).slice(0, 120),
-  );
+const collectDescriptions = (
+  data: QueryMyHistoryResponse["data"],
+): Map<string, SteamDescription> => {
+  const descriptions = new Map<string, SteamDescription>();
+
+  for (const desc of data?.descriptions ?? []) {
+    descriptions.set(`${desc.classid}_${desc.instanceid}`, desc);
+  }
+
+  return descriptions;
+};
 
 const fetchHistoryPage = async (
   steamId: string,
   start: number,
-): Promise<any[]> => {
-  const qd = await getRouteData(
+): Promise<HistoryPage> => {
+  const raw = (await getQueryAction(
     steamId,
-    `/market/history/?start=${start}&count=500`,
-  );
-  const hist = qd?.queries?.find((q: any) => q.queryKey?.[0] === "history");
+    "QueryMyHistory",
+    [start, HISTORY_PAGE_SIZE],
+    {
+      withSessionId: true,
+      referer: "https://steamcommunity.com/market/history",
+    },
+  )) as QueryMyHistoryResponse;
 
-  if (!hist) return [];
+  const data = raw?.data;
 
-  return deepEvents(hist?.state?.data);
-};
+  if (data?.eResult !== 1) {
+    throw new Error(`QueryMyHistory: eResult=${data?.eResult}`);
+  }
 
-const fetchQueryPage = async (
-  steamId: string,
-  offset: number,
-  count: number,
-) => {
-  const d = await getQueryAction(steamId, "QueryMyHistory", [offset, count]);
-  const p = d?.data ?? d;
+  const total = data.total_count ?? data.cTotal ?? 0;
+
+  let events: SteamMarketEvent[] = [];
+
+  if (Array.isArray(data.rgItems)) {
+    events = data.rgItems;
+  } else if (Array.isArray(data.events)) {
+    const assets = collectAssets(data);
+    const descriptions = collectDescriptions(data);
+
+    events = data.events.map((ev) => {
+      const asset = ev.listing?.asset ?? ev.purchase?.asset;
+      if (!asset) return ev;
+
+      const description =
+        ev.description ??
+        descriptions.get(`${asset.classid}_${asset.instanceid}`);
+
+      return { ...ev, description };
+    });
+  }
 
   return {
-    events: (p?.rgEvents ?? []) as any[],
-    bMore: p?.bMore ?? false,
+    events,
+    total,
+    hasMore: events.length > 0 && start + events.length < total,
   };
 };
 
-const mapEv = async (ev: any) => {
-  const d = ev.description ?? {};
+const mapEv = (ev: SteamMarketEvent): MarketHistoryItem => {
+  const d: SteamDescription = ev.description ?? {};
   const sell = ev.event_type === 3;
   const marketAppId = String(d.appid ?? "753");
   const appId =
     marketAppId === "753" ? String(d.market_fee_app ?? 753) : marketAppId;
-  const icon =
-    (d.icon_url_large as string | undefined) ||
-    (d.icon_url as string | undefined);
-  const { game, imageUrl } = await resolve(
-    appId,
-    String(d.market_hash_name ?? ""),
-    icon,
-  );
+
+  const icon = d.icon_url_large ?? d.icon_url;
+  const imageUrl = icon
+    ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
+    : "";
+  const gameIconUrl = appId
+    ? `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
+    : "";
 
   const amount = sell
     ? num(ev.purchase?.received_amount)
@@ -88,11 +119,12 @@ const mapEv = async (ev: any) => {
 
   return {
     id: String(ev.listing?.listingid ?? ""),
-    date: new Date(ev.time_event).toLocaleString("ru-RU"),
+    date: new Date(ev.time_event ?? 0).toLocaleString("ru-RU"),
     item:
       d.market_name ?? d.market_hash_name ?? `Asset ${ev.listing?.listingid}`,
-    game,
-    type: sell ? ("sell" as const) : ("buy" as const),
+    game: appId,
+    gameIconUrl,
+    type: sell ? "sell" : "buy",
     received: amount / 100,
     imageUrl,
     appId,
@@ -101,34 +133,34 @@ const mapEv = async (ev: any) => {
   };
 };
 
-export const getMarketHistory = async (steamId: string, start = 0) => {
+export const getMarketHistory = async (
+  steamId: string,
+  start = 0,
+): Promise<MarketHistoryResult> => {
   const seen = new Set<string>();
-  const all: any[] = [];
+  const all: SteamMarketEvent[] = [];
+  let offset = start;
+  let total = 0;
   let hasMore = false;
 
-  const push = (events: any[]): number => {
+  const push = (events: SteamMarketEvent[]): number => {
     let added = 0;
-
     for (const ev of events) {
       const k = keyOf(ev);
-
       if (seen.has(k)) continue;
-
       seen.add(k);
       all.push(ev);
       added++;
     }
-
     return added;
   };
 
-  let offset = start;
+  const MAX_ITEMS = 700;
 
   for (let i = 0; i < 400; i++) {
-    let events: any[] = [];
-
+    let page: HistoryPage;
     try {
-      events = await fetchHistoryPage(steamId, offset);
+      page = await fetchHistoryPage(steamId, offset);
     } catch (e) {
       console.log(
         `[history] routeData: ${e instanceof Error ? e.message : String(e)}`,
@@ -136,59 +168,38 @@ export const getMarketHistory = async (steamId: string, start = 0) => {
       break;
     }
 
-    if (events.length === 0) break;
-    if (push(events) === 0) break;
+    if (page.total > total) total = page.total;
+    if (page.events.length === 0) {
+      hasMore = false;
+      break;
+    }
 
-    offset += events.length;
-    hasMore = true;
+    const added = push(page.events);
+    if (added === 0) {
+      hasMore = false;
+      break;
+    }
+
+    offset += page.events.length;
+    hasMore = all.length < total;
+
+    if (all.length >= MAX_ITEMS) {
+      hasMore = true;
+      break;
+    }
+
+    if (!hasMore) break;
+
     await sleep(300);
   }
 
-  if (offset <= 50 + start) {
-    let queryOffset = offset;
-    let used = false;
-
-    for (let i = 0; i < 400; i++) {
-      let res;
-
-      try {
-        res = await fetchQueryPage(steamId, queryOffset, 500);
-      } catch (e) {
-        console.log(
-          `[history] QueryMyHistory: ${e instanceof Error ? e.message : String(e)}`,
-        );
-        break;
-      }
-
-      used = true;
-
-      if (res.events.length === 0) {
-        if (i === 0) hasMore = false;
-        break;
-      }
-
-      const added = push(res.events);
-
-      if (added === 0 && i === 0) {
-        hasMore = false;
-        break;
-      }
-
-      queryOffset += res.events.length;
-      hasMore = res.bMore;
-
-      if (!res.bMore) break;
-
-      await sleep(300);
-    }
-
-    if (!used) hasMore = false;
-  }
-
-  console.log(`[history] total=${all.length} hasMore=${hasMore}`);
+  console.log(
+    `[history] fetched=${all.length} cTotal=${total} nextStart=${hasMore ? offset : null}`,
+  );
 
   return {
-    items: await Promise.all(all.map(mapEv)),
-    nextStart: hasMore && all.length > 0 ? start + all.length : null,
+    items: all.map(mapEv),
+    total,
+    nextStart: hasMore ? offset : null,
   };
 };

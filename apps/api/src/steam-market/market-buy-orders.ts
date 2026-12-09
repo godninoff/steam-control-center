@@ -1,23 +1,75 @@
 import { getQueryAction, postMutation, sleep } from "./steam-client";
 import { num, resolve, rub } from "./market-utils";
 import { fetchMyListings } from "./market-listings";
+import {
+  CreateBuyOrderResponse,
+  MarketBuyOrder,
+  QueryOrdersData,
+  QueryOrdersResponse,
+  RawBuyOrder,
+} from "../types/steam-market";
 
-export type MarketBuyOrder = {
-  id: string;
-  item: string;
-  game: string;
-  price: number;
-  quantity: number;
-  total: number;
-  marketAppId: string;
-  marketHashName: string;
-};
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+
+const orderPrice = (order: RawBuyOrder): string | number =>
+  order.price ?? order.buy_order?.price ?? 0;
+
+const orderQuantity = (order: RawBuyOrder): string | number =>
+  order.quantity_remaining ??
+  order.buy_order?.quantity_remaining ??
+  order.quantity ??
+  order.buy_order?.quantity ??
+  0;
+
+const orderAppId = (
+  order: RawBuyOrder,
+  desc: Record<string, unknown>,
+): string =>
+  String(
+    desc.market_fee_app ??
+      desc.appid ??
+      order.appid ??
+      order.buy_order?.appid ??
+      "753",
+  );
+
+const orderMarketHashName = (
+  order: RawBuyOrder,
+  desc: Record<string, unknown>,
+): string =>
+  String(
+    order.hash_name ??
+      order.buy_order?.hash_name ??
+      desc.market_hash_name ??
+      desc.market_name ??
+      desc.name ??
+      "",
+  );
+
+const orderName = (order: RawBuyOrder, desc: Record<string, unknown>): string =>
+  String(
+    desc.name ??
+      desc.market_name ??
+      order.hash_name ??
+      order.buy_order?.hash_name ??
+      "Неизвестный предмет",
+  );
+
+const orderId = (order: RawBuyOrder, fallback: string): string =>
+  String(
+    order.buy_order?.buy_orderid ?? order.buy_orderid ?? order.id ?? fallback,
+  );
 
 const fetchOrdersPage = async (
   steamId: string,
   offset: number,
   count: number,
-) => {
+): Promise<{
+  orders: RawBuyOrder[];
+  bMore: boolean;
+  cTotal: number | null;
+}> => {
   const attempts: Array<{ q: string; qp: unknown[] }> = [
     { q: "QueryMyBuyOrders", qp: [offset, count, false] },
     {
@@ -32,12 +84,16 @@ const fetchOrdersPage = async (
 
   for (const { q, qp } of attempts) {
     try {
-      const d = await getQueryAction(steamId, q, qp, { withSessionId: true });
-      const p = d?.data ?? d;
-      const orders = (p?.rgBuyOrders ?? p?.rgItems ?? []) as any[];
+      const d = (await getQueryAction(steamId, q, qp, {
+        withSessionId: true,
+      })) as QueryOrdersResponse;
+
+      const data: QueryOrdersData | undefined =
+        d?.data ?? (d as unknown as QueryOrdersData);
+      const orders = data?.rgBuyOrders ?? data?.rgItems ?? [];
 
       console.log(
-        `[orders] q=${q} offset=${offset} items=${orders.length} cTotal=${p?.cTotal}`,
+        `[orders] q=${q} offset=${offset} items=${orders.length} cTotal=${data?.cTotal}`,
       );
 
       if (orders.length > 0) {
@@ -49,8 +105,8 @@ const fetchOrdersPage = async (
 
         return {
           orders,
-          bMore: p?.bMore ?? orders.length >= count,
-          cTotal: p?.cTotal ?? null,
+          bMore: data?.bMore ?? orders.length >= count,
+          cTotal: data?.cTotal ?? null,
         };
       }
     } catch {
@@ -58,20 +114,16 @@ const fetchOrdersPage = async (
     }
   }
 
-  return { orders: [] as any[], bMore: false, cTotal: null };
+  return { orders: [], bMore: false, cTotal: null };
 };
 
 export const getMarketBuyOrders = async (
   steamId: string,
 ): Promise<MarketBuyOrder[]> => {
   const data = await fetchMyListings(steamId);
-  const all: any[] = [...data.buy_orders];
+  const all: RawBuyOrder[] = [...data.buy_orders];
 
-  const seen = new Set<string>(
-    all.map((o, i) =>
-      String(o.buy_order?.buy_orderid ?? o.buy_orderid ?? o.id ?? `bidx${i}`),
-    ),
-  );
+  const seen = new Set<string>(all.map((o, i) => orderId(o, `bidx${i}`)));
 
   let offset = 0;
 
@@ -84,12 +136,7 @@ export const getMarketBuyOrders = async (
     let added = 0;
 
     for (const order of orders) {
-      const id = String(
-        order.buy_order?.buy_orderid ??
-          order.buy_orderid ??
-          order.id ??
-          `bidx${all.length}`,
-      );
+      const id = orderId(order, `bidx${all.length}`);
 
       if (seen.has(id)) continue;
 
@@ -107,49 +154,14 @@ export const getMarketBuyOrders = async (
 
   return Promise.all(
     all.map(async (order, i) => {
-      const desc = (
-        order.description && typeof order.description === "object"
-          ? order.description
-          : {}
-      ) as Record<string, unknown>;
-      const inner = (
-        order.buy_order && typeof order.buy_order === "object"
-          ? order.buy_order
-          : {}
-      ) as Record<string, unknown>;
+      const desc = asObject(order.description);
 
-      const price = rub(order.price ?? inner.price);
-      const quantity = num(
-        order.quantity_remaining ??
-          inner.quantity_remaining ??
-          order.quantity ??
-          inner.quantity,
-      );
+      const price = rub(orderPrice(order));
+      const quantity = num(orderQuantity(order));
 
-      const marketAppId = String(
-        desc.market_fee_app ??
-          desc.appid ??
-          order.appid ??
-          inner.appid ??
-          "753",
-      );
-
-      const marketHashName = String(
-        order.hash_name ??
-          inner.hash_name ??
-          desc.market_hash_name ??
-          desc.market_name ??
-          desc.name ??
-          "",
-      );
-
-      const name = String(
-        desc.name ??
-          desc.market_name ??
-          order.hash_name ??
-          inner.hash_name ??
-          "Неизвестный предмет",
-      );
+      const marketAppId = orderAppId(order, desc);
+      const marketHashName = orderMarketHashName(order, desc);
+      const name = orderName(order, desc);
 
       const icon =
         (desc.icon_url_large as string | undefined) ??
@@ -162,7 +174,7 @@ export const getMarketBuyOrders = async (
       );
 
       return {
-        id: String(order.buy_orderid ?? inner.buy_orderid ?? order.id ?? i),
+        id: orderId(order, String(i)),
         item: name.replace(/^\d+-/, ""),
         game: game.iconUrl ?? "",
         iconUrl: imageUrl,
@@ -205,7 +217,7 @@ export const bumpBuyOrder = async (
   const fee = Math.max(1, Math.ceil(newPriceKop * 0.05));
   const total = newPriceKop + fee;
 
-  const created = await postMutation(steamId, "CreateBuyOrder", [
+  const created = (await postMutation(steamId, "CreateBuyOrder", [
     {
       appid: Number(appId),
       market_hash_name: name,
@@ -215,7 +227,7 @@ export const bumpBuyOrder = async (
       tradefee_tax: 0,
       bSaveAddress: true,
     },
-  ]);
+  ])) as CreateBuyOrderResponse;
 
   const newOrderId = String(
     created?.data?.buy_orderid ?? created?.buy_orderid ?? "",
