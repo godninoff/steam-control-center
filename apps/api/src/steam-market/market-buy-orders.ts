@@ -1,9 +1,14 @@
-import { getQueryAction, postMutation, sleep } from "./steam-client";
+import {
+  getQueryAction,
+  getRouteData,
+  postMutation,
+  sleep,
+} from "./steam-client";
 import { num, resolve, rub } from "./market-utils";
-import { fetchMyListings } from "./market-listings";
 import {
   CreateBuyOrderResponse,
   MarketBuyOrder,
+  MarketRouteQuery,
   QueryOrdersData,
   QueryOrdersResponse,
   RawBuyOrder,
@@ -71,15 +76,13 @@ const fetchOrdersPage = async (
   cTotal: number | null;
 }> => {
   const attempts: Array<{ q: string; qp: unknown[] }> = [
-    { q: "QueryMyBuyOrders", qp: [offset, count, false] },
-    {
-      q: "QueryMyListings",
-      qp: [offset, count, { category: "buy_orders", bGetAllData: true }],
-    },
+    { q: "QueryMyBuyOrders", qp: [offset, count, { bCountOnly: false }] },
     {
       q: "QueryMyBuyOrders",
-      qp: [offset, count, { category: "buy_orders", bGetAllData: true }],
+      qp: [offset, count, { bCountOnly: false, bGetAllData: true }],
     },
+    { q: "QueryMyBuyOrders", qp: [{ bCountOnly: false }, offset, count] },
+    { q: "QueryMyBuyOrders", qp: [offset, count, false] },
   ];
 
   for (const { q, qp } of attempts) {
@@ -92,17 +95,7 @@ const fetchOrdersPage = async (
         d?.data ?? (d as unknown as QueryOrdersData);
       const orders = data?.rgBuyOrders ?? data?.rgItems ?? [];
 
-      console.log(
-        `[orders] q=${q} offset=${offset} items=${orders.length} cTotal=${data?.cTotal}`,
-      );
-
       if (orders.length > 0) {
-        if (offset === 0) {
-          console.log(
-            `[orders] sample=${JSON.stringify(orders[0]).slice(0, 800)}`,
-          );
-        }
-
         return {
           orders,
           bMore: data?.bMore ?? orders.length >= count,
@@ -117,22 +110,80 @@ const fetchOrdersPage = async (
   return { orders: [], bMore: false, cTotal: null };
 };
 
+const fetchOrdersFromRoute = async (
+  steamId: string,
+): Promise<{ orders: RawBuyOrder[]; cTotal: number | null }> => {
+  const qd = (await getRouteData(steamId, "/market/buyorders/")) as {
+    queries?: MarketRouteQuery[];
+  };
+
+  const all: RawBuyOrder[] = [];
+  let cTotal: number | null = null;
+
+  for (const q of qd?.queries ?? []) {
+    if (q.queryKey?.[0] !== "buyorders") continue;
+
+    const data = q.state?.data as
+      | {
+          pages?: Array<{ buy_orders?: RawBuyOrder[] }>;
+          rgBuyOrders?: RawBuyOrder[];
+          rgItems?: RawBuyOrder[];
+          cTotal?: number;
+        }
+      | undefined;
+
+    if (!data) continue;
+
+    if (Array.isArray(data.pages)) {
+      for (const p of data.pages) all.push(...(p?.buy_orders ?? []));
+    }
+
+    all.push(...(data.rgBuyOrders ?? data.rgItems ?? []));
+
+    if (typeof data.cTotal === "number") cTotal = data.cTotal;
+  }
+
+  return { orders: all, cTotal };
+};
+
 export const getMarketBuyOrders = async (
   steamId: string,
 ): Promise<MarketBuyOrder[]> => {
-  const data = await fetchMyListings(steamId);
-  const all: RawBuyOrder[] = [...data.buy_orders];
+  const all: RawBuyOrder[] = [];
+  const seen = new Set<string>();
 
-  const seen = new Set<string>(all.map((o, i) => orderId(o, `bidx${i}`)));
+  let cTotal: number | null = null;
 
-  let offset = 0;
+  try {
+    const route = await fetchOrdersFromRoute(steamId);
+
+    for (const order of route.orders) {
+      const id = orderId(order, `bidx${all.length}`);
+
+      if (seen.has(id)) continue;
+
+      seen.add(id);
+      all.push(order);
+    }
+
+    cTotal = route.cTotal;
+  } catch {
+    // routeData недоступен — фолбэк на queryAction
+  }
+
+  let offset = all.length;
 
   for (let i = 0; i < 20; i++) {
-    const { orders, bMore, cTotal } = await fetchOrdersPage(
-      steamId,
-      offset,
-      50,
-    );
+    if (cTotal != null && offset >= cTotal) break;
+
+    const {
+      orders,
+      bMore,
+      cTotal: pageTotal,
+    } = await fetchOrdersPage(steamId, offset, 50);
+
+    if (pageTotal != null) cTotal = pageTotal;
+
     let added = 0;
 
     for (const order of orders) {
@@ -146,14 +197,20 @@ export const getMarketBuyOrders = async (
     }
 
     if (added === 0 || !bMore) break;
-    if (cTotal != null && offset + 50 >= cTotal) break;
 
     offset += 50;
     await sleep(300);
   }
 
+  const normalized = all.map((raw) => {
+    const wrap = asObject((raw as Record<string, unknown>).order);
+    return wrap && Object.keys(wrap).length > 0
+      ? { ...(wrap as RawBuyOrder), description: raw.description }
+      : raw;
+  });
+
   return Promise.all(
-    all.map(async (order, i) => {
+    normalized.map(async (order, i) => {
       const desc = asObject(order.description);
 
       const price = rub(orderPrice(order));
@@ -163,21 +220,26 @@ export const getMarketBuyOrders = async (
       const marketHashName = orderMarketHashName(order, desc);
       const name = orderName(order, desc);
 
-      const icon =
-        (desc.icon_url_large as string | undefined) ??
-        (desc.icon_url as string | undefined);
+      const iconHash =
+        (desc.icon_url_large as string | undefined) ||
+        (desc.icon_url as string | undefined) ||
+        "";
 
-      const { game, imageUrl } = await resolve(
+      const iconUrl = iconHash
+        ? `https://community.cloudflare.steamstatic.com/economy/image/${iconHash}`
+        : "";
+
+      const { game } = await resolve(
         marketAppId,
         marketHashName,
-        icon,
+        iconHash || undefined,
       );
 
       return {
         id: orderId(order, String(i)),
         item: name.replace(/^\d+-/, ""),
         game: game.iconUrl ?? "",
-        iconUrl: imageUrl,
+        iconUrl,
         marketAppId,
         marketHashName,
         price,

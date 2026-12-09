@@ -1,8 +1,3 @@
-type Game = {
-  name: string;
-  iconUrl?: string;
-};
-
 export type MarketHistoryItem = {
   id: string;
   date: string;
@@ -28,11 +23,12 @@ export type BuyOrder = {
   id: string;
   item: string;
   game: string;
+  iconUrl?: string;
+  marketAppId: string;
+  marketHashName: string;
   price: number;
   quantity: number;
   total: number;
-  marketAppId: string;
-  marketHashName: string;
 };
 
 export type MarketSellListing = {

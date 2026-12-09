@@ -146,7 +146,7 @@ export const postMutation = async (
   });
 
   const raw = await res.text();
-  console.log(`[${method}] ${res.status} ${raw.slice(0, 200)}`);
+
   const data = json(raw, `mutation ${method}`);
 
   if (data?.success !== 1) {
@@ -192,12 +192,7 @@ export const getMyHistoryPage = async (
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      console.log(
-        "[myhistory] status=",
-        res.status,
-        "location=",
-        res.headers.get("location"),
-      );
+
       throw new Error(`myhistory: status=${res.status} ${body.slice(0, 200)}`);
     }
 
@@ -205,6 +200,57 @@ export const getMyHistoryPage = async (
   } catch (e) {
     if (e instanceof Error && e.name === "AbortError") {
       throw new Error("myhistory: timeout");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+export const getMyListingsPage = async (
+  steamId: string,
+  start: number,
+  count: number,
+) => {
+  const { steamLoginSecure, sessionId } = requireSession(steamId);
+
+  if (!sessionId) throw new Error("Steam session id not found");
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+
+  const qs = new URLSearchParams({
+    query: "",
+    start: String(start),
+    count: String(count),
+  });
+
+  try {
+    const res = await fetch(
+      `https://steamcommunity.com/market/mylistings/?${qs}`,
+      {
+        redirect: "manual",
+        headers: {
+          Accept: "application/json, text/javascript, */*; q=0.01",
+          "X-Requested-With": "XMLHttpRequest",
+          Referer: "https://steamcommunity.com/market/mylistings/",
+          "User-Agent": UA,
+          Cookie: `sessionid=${sessionId}; steamLoginSecure=${steamLoginSecure}; steamCurrencyId=5`,
+        },
+        signal: ctrl.signal,
+      },
+    );
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+
+      throw new Error(`mylistings: status=${res.status} ${body.slice(0, 200)}`);
+    }
+
+    return json(await res.text(), "mylistings");
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error("mylistings: timeout");
     }
     throw e;
   } finally {

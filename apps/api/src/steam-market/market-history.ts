@@ -105,7 +105,8 @@ const mapEv = (ev: SteamMarketEvent): MarketHistoryItem => {
   const appId =
     marketAppId === "753" ? String(d.market_fee_app ?? 753) : marketAppId;
 
-  const icon = d.icon_url_large ?? d.icon_url;
+  const icon = d.icon_url_large || d.icon_url;
+
   const imageUrl = icon
     ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
     : "";
@@ -162,9 +163,6 @@ export const getMarketHistory = async (
     try {
       page = await fetchHistoryPage(steamId, offset);
     } catch (e) {
-      console.log(
-        `[history] routeData: ${e instanceof Error ? e.message : String(e)}`,
-      );
       break;
     }
 
@@ -192,10 +190,6 @@ export const getMarketHistory = async (
 
     await sleep(300);
   }
-
-  console.log(
-    `[history] fetched=${all.length} cTotal=${total} nextStart=${hasMore ? offset : null}`,
-  );
 
   return {
     items: all.map(mapEv),

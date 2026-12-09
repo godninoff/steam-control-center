@@ -29,8 +29,6 @@ const fetchListings = async (steamId: string, offset: number) => {
     d?.data ?? (d as unknown as QueryMyListingsData);
   const items = data?.rgItems ?? data?.rgListings ?? [];
 
-  console.log(JSON.stringify(data).slice(0, 1500));
-
   return {
     items,
     bMore: data?.bMore ?? items.length > 0,
@@ -38,82 +36,122 @@ const fetchListings = async (steamId: string, offset: number) => {
   };
 };
 
+let listingsCache: { at: number; data: SteamMarketListingData } | null = null;
+let listingsInFlight: Promise<SteamMarketListingData> | null = null;
+const LISTINGS_TTL = 2 * 60 * 1000;
+
 export const fetchMyListings = async (
   steamId: string,
 ): Promise<SteamMarketListingData> => {
-  const qd = (await getRouteData(steamId, "/market/activelistings/")) as {
-    queries?: MarketRouteQuery[];
-  };
-
-  const queries = qd?.queries ?? [];
-  const find = (name: string): MarketRouteQuery | undefined =>
-    queries.find((q) => q.queryKey?.[0] === name);
-
-  const listingEvents: SteamMarketEvent[] = (
-    find("listings")?.state?.data?.pages ?? []
-  ).flatMap((p) => p?.listings ?? []);
-
-  const buyOrders: RawBuyOrder[] = (
-    find("buy_orders")?.state?.data?.pages ?? []
-  ).flatMap((p) => p?.buy_orders ?? []);
-
-  const seen = new Set<string>();
-
-  listingEvents.forEach((ev, i) => {
-    seen.add(String(ev.listing?.listingid ?? `idx${i}`));
-  });
-
-  let offset = PAGE_SIZE;
-
-  for (let i = 0; i < 50; i++) {
-    const { items, bMore, cTotal } = await fetchListings(steamId, offset);
-    let added = 0;
-
-    for (const ev of items) {
-      const id = String(ev.listing?.listingid ?? `idx${listingEvents.length}`);
-
-      if (seen.has(id)) continue;
-
-      seen.add(id);
-      listingEvents.push(ev);
-      added++;
-    }
-
-    if (added === 0 || !bMore) break;
-    if (cTotal != null && offset + PAGE_SIZE >= cTotal) break;
-
-    offset += PAGE_SIZE;
-    await sleep(300);
+  if (listingsCache && Date.now() - listingsCache.at < LISTINGS_TTL) {
+    return listingsCache.data;
   }
 
-  listingEvents.sort(
-    (a, b) => (b.listing?.time_created ?? 0) - (a.listing?.time_created ?? 0),
-  );
+  if (listingsInFlight) return listingsInFlight;
 
-  const bucket: Record<string, SteamAsset> = {};
-  const rows: ListingRow[] = [];
+  listingsInFlight = (async (): Promise<SteamMarketListingData> => {
+    const qd = (await getRouteData(steamId, "/market/activelistings/")) as {
+      queries?: MarketRouteQuery[];
+    };
 
-  listingEvents.forEach((ev, i) => {
-    const id = String(ev.listing?.listingid ?? `idx${i}`);
-    const desc = ev.description ?? {};
-    const asset = { ...desc, ...(ev.listing?.asset ?? {}) } as SteamAsset;
+    const queries = qd?.queries ?? [];
+    const find = (name: string): MarketRouteQuery | undefined =>
+      queries.find((q) => q.queryKey?.[0] === name);
 
-    bucket[id] = asset;
+    const listingEvents: SteamMarketEvent[] = (
+      find("listings")?.state?.data?.pages ?? []
+    ).flatMap((p) => p?.listings ?? []);
 
-    rows.push({
-      listingid: id,
-      price: ev.listing?.price ?? ev.listing?.converted_price ?? 0,
-      fee: ev.listing?.fee ?? ev.listing?.converted_fee ?? 0,
-      converted_price: ev.listing?.converted_price ?? ev.listing?.price ?? 0,
-      converted_fee: ev.listing?.converted_fee ?? ev.listing?.fee ?? 0,
-      market_hash_name: desc.market_hash_name,
-      market_name: desc.market_name,
-      name: desc.name,
-      asset,
+    const buyOrders: RawBuyOrder[] = (
+      find("buyorders")?.state?.data?.pages ?? []
+    ).flatMap((p) => p?.buy_orders ?? []);
+
+    const seen = new Set<string>();
+
+    listingEvents.forEach((ev, i) => {
+      seen.add(String(ev.listing?.listingid ?? `idx${i}`));
     });
+
+    let offset = listingEvents.length;
+    let cTotal: number | null = null;
+
+    for (let i = 0; i < 50; i++) {
+      if (cTotal != null && offset >= cTotal) break;
+
+      let page: {
+        items: SteamMarketEvent[];
+        bMore: boolean;
+        cTotal: number | null;
+      };
+
+      try {
+        page = await fetchListings(steamId, offset);
+      } catch {
+        break;
+      }
+
+      if (page.cTotal != null) cTotal = page.cTotal;
+
+      let added = 0;
+
+      for (const ev of page.items) {
+        const id = String(
+          ev.listing?.listingid ?? `idx${listingEvents.length}`,
+        );
+
+        if (seen.has(id)) continue;
+
+        seen.add(id);
+        listingEvents.push(ev);
+        added++;
+      }
+
+      if (added === 0 || !page.bMore) break;
+
+      offset += page.items.length;
+      await sleep(1500);
+    }
+
+    listingEvents.sort(
+      (a, b) => (b.listing?.time_created ?? 0) - (a.listing?.time_created ?? 0),
+    );
+
+    const bucket: Record<string, SteamAsset> = {};
+    const rows: ListingRow[] = [];
+
+    listingEvents.forEach((ev, i) => {
+      const id = String(ev.listing?.listingid ?? `idx${i}`);
+      const desc = ev.description ?? {};
+      const asset = { ...desc, ...(ev.listing?.asset ?? {}) } as SteamAsset;
+
+      bucket[id] = asset;
+
+      rows.push({
+        listingid: id,
+        price: ev.listing?.price ?? ev.listing?.converted_price ?? 0,
+        fee: ev.listing?.fee ?? ev.listing?.converted_fee ?? 0,
+        converted_price: ev.listing?.converted_price ?? ev.listing?.price ?? 0,
+        converted_fee: ev.listing?.converted_fee ?? ev.listing?.fee ?? 0,
+        market_hash_name: desc.market_hash_name,
+        market_name: desc.market_name,
+        name: desc.name,
+        asset,
+      });
+    });
+
+    const result: SteamMarketListingData = {
+      listings: rows,
+      buy_orders: buyOrders,
+      assets: { "0": bucket },
+    };
+
+    listingsCache = { at: Date.now(), data: result };
+    return result;
+  })().finally(() => {
+    listingsInFlight = null;
   });
 
-  return { listings: rows, buy_orders: buyOrders, assets: { "0": bucket } };
+  return listingsInFlight;
 };
 
 const getAsset = (
@@ -153,9 +191,7 @@ export const getMarketSellListings = async (
         listing.name;
 
       const name = typeof raw === "string" ? raw.replace(/^\d+-/, "") : "";
-      const icon =
-        (asset?.icon_url_large as string | undefined) ??
-        (asset?.icon_url as string | undefined);
+      const icon = asset?.icon_url_large || asset?.icon_url;
 
       const { game, imageUrl } = await resolve(appId, name, icon);
 

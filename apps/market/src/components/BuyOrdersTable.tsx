@@ -9,12 +9,13 @@ import {
   type MarketInfo,
   type SteamInfo,
 } from "../model/buy-orders";
-import {
-  PricePairCell,
-  DiffCell,
-  formatPrice,
-  type PricePair,
-} from "../helpers/buy-orders-table";
+
+const ENV =
+  (import.meta as unknown as { env?: Record<string, string | undefined> })
+    .env ?? {};
+const IS_UAH = ENV.VITE_UAH === "1";
+
+type PricePair = { uah: number | null; rub: number } | null;
 
 const PANEL = "overflow-x-auto rounded-xl border border-slate-800 bg-[#0b1524]";
 const PANEL_HEADER =
@@ -26,25 +27,91 @@ const THEAD =
 const EMPTY = "px-5 py-12 text-center text-sm text-slate-500";
 const LINK = "font-medium text-slate-200 transition hover:text-emerald-400";
 const GAME_IMG = "h-8 w-auto rounded";
+const ITEM_IMG = "h-9 w-9 rounded object-cover";
 const ROW = "transition hover:bg-slate-800/50";
 const CELL = "px-5 py-4";
 const CELL_RIGHT = "px-5 py-4 text-right";
 const PAIR_RUB = "text-xs tabular-nums text-slate-500";
 const TOTAL_UAH = "font-semibold tabular-nums text-emerald-400";
+const TOTAL_MAIN = "font-semibold tabular-nums text-emerald-400";
 const TOTAL_RUB = "text-xs tabular-nums text-slate-400";
-const PRICE_TEXT = "text-right text-slate-300";
 const ACTION_BUTTON =
   "rounded-md border border-slate-700 px-2 py-1 text-xs text-slate-300 transition hover:border-emerald-500 hover:text-emerald-400 disabled:opacity-40";
 
+const fmt = (v: number | null | undefined) =>
+  v == null
+    ? "—"
+    : v.toLocaleString("ru-RU", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
 const placeInSteam = (buyOrders: number[], myPriceRub: number) => {
-  const above = buyOrders.filter((price) => price > myPriceRub);
-  return { place: above.length + 1, top: buyOrders[0] ?? null };
+  const sorted = [...buyOrders].sort((a, b) => b - a);
+  return {
+    place: sorted.filter((price) => price > myPriceRub).length + 1,
+    top: sorted[0] ?? null,
+  };
 };
 
 const savedRate = () => {
   const value = parseFloat(localStorage.getItem("marketRate") ?? "");
   return Number.isFinite(value) ? value : null;
 };
+
+const PriceCell = ({ pair }: { pair: PricePair }) => (
+  <td className={CELL_RIGHT}>
+    {pair ? (
+      <>
+        {pair.uah != null && (
+          <div className="tabular-nums text-slate-300">{fmt(pair.uah)} ₴</div>
+        )}
+        <div
+          className={
+            pair.uah != null ? PAIR_RUB : "tabular-nums text-slate-300"
+          }
+        >
+          {fmt(pair.rub)} ₽
+        </div>
+      </>
+    ) : (
+      "—"
+    )}
+  </td>
+);
+
+const DiffCell = ({
+  diff,
+}: {
+  diff: { rub: number; uah: number | null; percent: number } | null;
+}) => (
+  <td className={CELL_RIGHT}>
+    {diff ? (
+      <>
+        {diff.uah != null && (
+          <div className="tabular-nums text-slate-300">{fmt(diff.uah)} ₴</div>
+        )}
+        <div
+          className={
+            diff.uah != null ? PAIR_RUB : "tabular-nums text-slate-300"
+          }
+        >
+          {fmt(diff.rub)} ₽
+        </div>
+        <div
+          className={`text-xs tabular-nums ${
+            diff.percent >= 0 ? "text-emerald-400" : "text-rose-400"
+          }`}
+        >
+          {diff.percent >= 0 ? "+" : ""}
+          {diff.percent.toFixed(2)}%
+        </div>
+      </>
+    ) : (
+      "—"
+    )}
+  </td>
+);
 
 const PlaceCell = ({
   place,
@@ -61,7 +128,7 @@ const PlaceCell = ({
       {place === 1
         ? "твой сверху"
         : topPair
-          ? `топ: ${formatPrice(topPair.uah)} ₴ / ${formatPrice(topPair.rub)} ₽`
+          ? `топ: ${topPair.uah != null ? `${fmt(topPair.uah)} ₴ / ` : ""}${fmt(topPair.rub)} ₽`
           : "—"}
     </div>
   </td>
@@ -82,7 +149,7 @@ const BuyOrdersTable = ({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (rate !== null) return;
+    if (!IS_UAH || rate !== null) return;
 
     fetchRate()
       .then((value) => {
@@ -109,7 +176,9 @@ const BuyOrdersTable = ({
     Object.keys(steamData).length > 0 || Object.keys(marketData).length > 0;
 
   const toPair = (rub: number | null | undefined): PricePair =>
-    rub != null && rate != null ? { uah: rub / rate, rub } : null;
+    rub == null
+      ? null
+      : { uah: IS_UAH && rate != null ? rub / rate : null, rub };
 
   const runAction = (id: string, fn: () => Promise<unknown>) => {
     if (busyId != null) return;
@@ -119,7 +188,7 @@ const BuyOrdersTable = ({
         await fn();
         await loadPrices();
       } catch {
-        // показ фейла — на твой вкус
+        setBusyId(null);
       } finally {
         setBusyId(null);
       }
@@ -150,7 +219,7 @@ const BuyOrdersTable = ({
             {hasData && (
               <>
                 <th className={CELL_RIGHT}>Стим</th>
-                <th className={CELL_RIGHT}>Маркет</th>
+                <th className={CELL_RIGHT}>Маркет CSGO</th>
                 <th className={CELL_RIGHT}>Разница (Стим)</th>
                 <th className={CELL_RIGHT}>Место</th>
                 <th className={CELL_RIGHT}>Действия</th>
@@ -164,26 +233,32 @@ const BuyOrdersTable = ({
             const steam = steamData[order.marketHashName];
             const steamRub = steam?.steamPriceRub ?? null;
 
-            const myPriceRub = rate != null ? order.price * rate : null;
+            const myPriceRub = IS_UAH
+              ? rate != null
+                ? order.price * rate
+                : null
+              : order.price;
 
             const placeInfo =
               steam && steam.buyOrders.length > 0 && myPriceRub != null
                 ? placeInSteam(steam.buyOrders, myPriceRub)
                 : null;
 
-            const totalPair =
-              rate != null
+            const totalPair: PricePair =
+              IS_UAH && rate != null
                 ? { uah: order.total, rub: order.total * rate }
-                : null;
+                : IS_UAH
+                  ? null
+                  : { uah: null, rub: order.total };
 
             const diff =
-              rate != null &&
-              steamRub != null &&
-              myPriceRub != null &&
-              myPriceRub > 0
+              steamRub != null && myPriceRub != null && myPriceRub > 0
                 ? {
-                    uah: (steamRub - myPriceRub) / rate,
                     rub: steamRub - myPriceRub,
+                    uah:
+                      IS_UAH && rate != null
+                        ? (steamRub - myPriceRub) / rate
+                        : null,
                     percent: ((steamRub - myPriceRub) / myPriceRub) * 100,
                   }
                 : null;
@@ -195,9 +270,17 @@ const BuyOrdersTable = ({
                     href={`https://steamcommunity.com/market/listings/${order.marketAppId}/${encodeURIComponent(order.marketHashName)}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className={LINK}
+                    className="flex items-center gap-3"
                   >
-                    {order.item}
+                    {order.iconUrl && (
+                      <img
+                        src={order.iconUrl}
+                        alt=""
+                        className={ITEM_IMG}
+                        loading="lazy"
+                      />
+                    )}
+                    <span className={LINK}>{order.item}</span>
                   </a>
                 </td>
                 <td className={CELL}>
@@ -211,19 +294,33 @@ const BuyOrdersTable = ({
                     </a>
                   )}
                 </td>
-                <td className={PRICE_TEXT}>{formatPrice(order.price)}</td>
+                <td className="px-5 py-4 text-right text-slate-300">
+                  {IS_UAH ? `${fmt(order.price)} ₴` : `${fmt(order.price)} ₽`}
+                </td>
 
                 <td className={CELL_RIGHT}>
-                  <div className={TOTAL_UAH}>{formatPrice(order.total)} ₴</div>
-                  <div className={TOTAL_RUB}>
-                    {totalPair ? `${formatPrice(totalPair.rub)} ₽` : "—"}
-                  </div>
+                  {totalPair ? (
+                    <>
+                      {totalPair.uah != null && (
+                        <div className={TOTAL_UAH}>{fmt(totalPair.uah)} ₴</div>
+                      )}
+                      <div
+                        className={
+                          totalPair.uah != null ? TOTAL_RUB : TOTAL_MAIN
+                        }
+                      >
+                        {fmt(totalPair.rub)} ₽
+                      </div>
+                    </>
+                  ) : (
+                    "—"
+                  )}
                 </td>
 
                 {hasData && (
                   <>
-                    <PricePairCell pair={toPair(steamRub)} />
-                    <PricePairCell
+                    <PriceCell pair={toPair(steamRub)} />
+                    <PriceCell
                       pair={toPair(
                         marketData[order.marketHashName]?.marketPriceRub,
                       )}
@@ -280,7 +377,7 @@ const BuyOrdersTable = ({
         <div className={EMPTY}>Активных заявок на покупку нет</div>
       )}
 
-      {rateError && (
+      {rateError && IS_UAH && (
         <div className="border-t border-slate-800 px-5 py-3 text-sm text-amber-400">
           Курс не загрузился — рублёвые суммы и разница скрыты. Обнови вкладку
           позже.
