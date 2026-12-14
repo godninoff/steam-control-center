@@ -86,7 +86,8 @@ export const fetchMyListings = async (
 
       try {
         page = await fetchListings(steamId, offset);
-      } catch {
+      } catch (e) {
+        console.error("fetchListings failed", e);
         break;
       }
 

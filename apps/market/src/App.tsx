@@ -25,6 +25,7 @@ import AutobuyPage from "./components/AutobuyPage";
 import MarketCSMonitorPrices from "./components/MarketCSMonitorPrices";
 import SteamSellListings from "./components/SteamSellListings";
 import BuyOrdersTable from "./components/BuyOrdersTable";
+import { Tf2RefRatePage } from "./components/Tf2RefRatePage";
 
 type Tab =
   | "history"
@@ -35,7 +36,8 @@ type Tab =
   | "cases"
   | "buyer"
   | "marketCsgo"
-  | "priceAlarm";
+  | "priceAlarm"
+  | "refRate";
 
 const tabs: { id: Tab; label: string }[] = [
   { id: "history", label: "История" },
@@ -47,6 +49,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "buyer", label: "Автопокупка Маркет CSGO" },
   { id: "marketCsgo", label: "Маркет CSGO продажи" },
   { id: "priceAlarm", label: "Звонок по цене Маркет CSGO" },
+  { id: "refRate", label: "Курс рефа" },
 ];
 
 const formatPrice = (price: number) =>
@@ -475,6 +478,7 @@ const App = () => {
       {activeTab === "buy" && (
         <BuyOrdersTable orders={filteredBuyOrders} steamId={steamId} />
       )}
+      {activeTab === "refRate" && <Tf2RefRatePage />}
     </section>
   );
 };
