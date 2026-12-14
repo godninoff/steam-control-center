@@ -25,7 +25,7 @@ import AutobuyPage from "./components/AutobuyPage";
 import MarketCSMonitorPrices from "./components/MarketCSMonitorPrices";
 import SteamSellListings from "./components/SteamSellListings";
 import BuyOrdersTable from "./components/BuyOrdersTable";
-import { Tf2RefRatePage } from "./components/Tf2RefRatePage";
+import { Tf2ArbitragePage } from "./components/Tf2ArbitragePage";
 
 type Tab =
   | "history"
@@ -478,7 +478,7 @@ const App = () => {
       {activeTab === "buy" && (
         <BuyOrdersTable orders={filteredBuyOrders} steamId={steamId} />
       )}
-      {activeTab === "refRate" && <Tf2RefRatePage />}
+      {activeTab === "refRate" && <Tf2ArbitragePage />}
     </section>
   );
 };

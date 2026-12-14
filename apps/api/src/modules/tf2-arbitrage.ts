@@ -1,0 +1,211 @@
+import { getActiveSteamSession } from "../services/steam-session";
+
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0 Safari/537.36";
+const MIN_PRICE_RUB = 2.5;
+const BP_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export type Tf2Tool = {
+  name: string;
+  marketHashName: string;
+  imageUrl: string | null;
+  steamPriceRub: number;
+  listings: number;
+};
+
+const bpCache = new Map<string, { value: number | null; at: number }>();
+const toolsCache = new Map<
+  string,
+  { data: { total: number; items: Tf2Tool[] }; at: number }
+>();
+const TOOLS_CACHE_TTL_MS = 60 * 1000;
+
+interface SteamActionQuery {
+  appid: number;
+  filters: { Type: string[] };
+  price: { eCurrency: number };
+  accessoryFilters: Record<string, unknown>;
+  sort: number;
+  direction: number;
+  start: number;
+  count: number;
+}
+
+interface RawItem {
+  strHash?: string;
+  cSellOrders?: number;
+  strMinSellSubtotal?: string;
+  asset_description?: {
+    market_hash_name?: string;
+    icon_url?: string;
+  };
+}
+
+interface SteamActionsResponse {
+  total_count?: number;
+  results?: RawItem[];
+}
+
+const requestSteam = async (params: URLSearchParams, cookie: string) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(
+      `https://steamcommunity.com/market/actions?${params}`,
+      {
+        headers: {
+          Accept: "*/*",
+          Referer:
+            "https://steamcommunity.com/market/search?category_Type=TF_T&appid=440",
+          "X-Valve-Request-Type": "queryAction",
+          "User-Agent": UA,
+          Cookie: cookie,
+        },
+      },
+    );
+
+    if (res.status === 429) {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
+        continue;
+      }
+      throw new Error("steam: rate limited, попробуй позже");
+    }
+
+    return res;
+  }
+
+  throw new Error("unreachable");
+};
+
+const parsePriceString = (value: string): number => {
+  const cleaned = value.replace(/[^\d.,]/g, "").replace(",", ".");
+  const num = Number.parseFloat(cleaned);
+  return Number.isFinite(num) ? num : 0;
+};
+
+export const fetchTf2Tools = async (
+  start: number,
+  limit: number,
+  sort: "price" | "quantity",
+): Promise<{ total: number; items: Tf2Tool[] }> => {
+  const session = getActiveSteamSession();
+  if (!session) throw new Error("Steam session not found");
+
+  const query: SteamActionQuery[] = [
+    {
+      appid: 440,
+      filters: { Type: ["TF_T"] },
+      price: { eCurrency: 5 },
+      accessoryFilters: {},
+      sort: sort === "quantity" ? 4 : 2,
+      direction: sort === "quantity" ? 2 : 1,
+      start,
+      count: limit,
+    },
+  ];
+
+  const params = new URLSearchParams({
+    q: "Search",
+    qp: JSON.stringify(query),
+  });
+
+  const cacheKey = params.toString();
+  const cached = toolsCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < TOOLS_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const cookie = `steamLoginSecure=${session.steamLoginSecure}; steamCurrencyId=5`;
+  const res = await requestSteam(params, cookie);
+
+  const raw = await res.text();
+  if (!raw || raw.trimStart().startsWith("<")) {
+    throw new Error(
+      `steam actions: status=${res.status} body=${raw.slice(0, 200)}`,
+    );
+  }
+
+  const parsed = JSON.parse(raw) as SteamActionsResponse;
+  const data =
+    parsed.results !== undefined
+      ? parsed
+      : ((parsed as { data?: SteamActionsResponse }).data ?? parsed);
+
+  const arr = data.results ?? [];
+
+  if (arr.length === 0) {
+    console.log(
+      "tf2 actions response sample:",
+      JSON.stringify(parsed).slice(0, 800),
+    );
+    throw new Error(
+      `steam actions: пустая выдача, статус ${res.status}. Смотри tf2 actions response sample в логе`,
+    );
+  }
+
+  const total = data.total_count ?? start + arr.length;
+
+  const items = arr
+    .map((it): Tf2Tool | null => {
+      const name = it.asset_description?.market_hash_name ?? it.strHash ?? "";
+      const price = parsePriceString(it.strMinSellSubtotal ?? "");
+      const icon = it.asset_description?.icon_url ?? null;
+      const listings = it.cSellOrders ?? 0;
+
+      if (!name || price <= 0 || price < MIN_PRICE_RUB) return null;
+
+      return {
+        name,
+        marketHashName: name,
+        imageUrl: icon
+          ? `https://community.cloudflare.steamstatic.com/economy/image/${icon}`
+          : null,
+        steamPriceRub: price,
+        listings,
+      };
+    })
+    .filter((it): it is Tf2Tool => it !== null);
+
+  const result = { total, items };
+  toolsCache.set(cacheKey, { data: result, at: Date.now() });
+
+  return result;
+};
+
+export const getBpBuyRef = async (name: string): Promise<number | null> => {
+  const cached = bpCache.get(name);
+  if (cached && Date.now() - cached.at < BP_CACHE_TTL_MS) {
+    return cached.value;
+  }
+
+  try {
+    const res = await fetch(
+      `https://backpack.tf/api/classifieds/listings/snapshot?appid=440&sku=${encodeURIComponent(name)}&intent=buy`,
+      {
+        headers: {
+          "X-Auth-Token": process.env.BP_TOKEN ?? "",
+        },
+      },
+    );
+
+    if (!res.ok) {
+      bpCache.set(name, { value: null, at: Date.now() });
+      return null;
+    }
+
+    const data = (await res.json()) as {
+      listings?: Array<{ intent: string; price: number }>;
+    };
+
+    const buys = (data.listings ?? []).filter((l) => l.intent === "buy");
+    const max = buys.reduce<number | null>(
+      (acc, l) => (acc === null || l.price > acc ? l.price : acc),
+      null,
+    );
+
+    bpCache.set(name, { value: max, at: Date.now() });
+    return max;
+  } catch {
+    bpCache.set(name, { value: null, at: Date.now() });
+    return null;
+  }
+};

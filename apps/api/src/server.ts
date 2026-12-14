@@ -15,6 +15,7 @@ import casesRouter from "./routes/cases";
 import marketProxyRouter from "./routes/market-proxy";
 import csgoMarketPriceAlarmRouter from "./routes/csgo-market-price-alarm-routes";
 import tf2RefRateRouter from "./routes/tf2-ref-rate-routes";
+import tf2ArbitrageRouter from "./routes/tf2-arbitrage-routes";
 
 const app = express();
 
@@ -48,6 +49,7 @@ app.use("/api", casesRouter);
 app.use("/api", marketProxyRouter);
 app.use("/api", buyerRouter);
 app.use("/api", tf2RefRateRouter);
+app.use("/api", tf2ArbitrageRouter);
 app.use("/api/csgo-market-price-alarm", csgoMarketPriceAlarmRouter);
 
 app.listen(PORT, "0.0.0.0", () => {
