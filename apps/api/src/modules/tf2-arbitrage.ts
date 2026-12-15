@@ -1,9 +1,11 @@
 import { getActiveSteamSession } from "../services/steam-session";
+import { getRefRate } from "./tf2-ref-rate";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0 Safari/537.36";
 const MIN_PRICE_RUB = 2.5;
 const BP_CACHE_TTL_MS = 10 * 60 * 1000;
+const SERIES_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type Tf2Tool = {
   name: string;
@@ -20,9 +22,11 @@ const toolsCache = new Map<
 >();
 const TOOLS_CACHE_TTL_MS = 60 * 1000;
 
+let seriesCache: { map: Map<string, number>; at: number } | null = null;
+
 interface SteamActionQuery {
   appid: number;
-  filters: { Type: string[] };
+  filters: { Type?: string[] };
   price: { eCurrency: number };
   accessoryFilters: Record<string, unknown>;
   sort: number;
@@ -45,6 +49,12 @@ interface SteamActionsResponse {
   total_count?: number;
   results?: RawItem[];
 }
+
+type BpListing = {
+  intent: string;
+  price?: number;
+  currencies?: { keys?: number; metal?: number };
+};
 
 const requestSteam = async (params: URLSearchParams, cookie: string) => {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -93,7 +103,7 @@ export const fetchTf2Tools = async (
   const query: SteamActionQuery[] = [
     {
       appid: 440,
-      filters: { Type: ["TF_T"] },
+      filters: {},
       price: { eCurrency: 5 },
       accessoryFilters: {},
       sort: sort === "quantity" ? 4 : 2,
@@ -133,13 +143,7 @@ export const fetchTf2Tools = async (
   const arr = data.results ?? [];
 
   if (arr.length === 0) {
-    console.log(
-      "tf2 actions response sample:",
-      JSON.stringify(parsed).slice(0, 800),
-    );
-    throw new Error(
-      `steam actions: пустая выдача, статус ${res.status}. Смотри tf2 actions response sample в логе`,
-    );
+    throw new Error(`steam actions: пустая выдача, статус ${res.status}`);
   }
 
   const total = data.total_count ?? start + arr.length;
@@ -171,15 +175,77 @@ export const fetchTf2Tools = async (
   return result;
 };
 
+const getSeriesMap = async (): Promise<Map<string, number>> => {
+  if (seriesCache && Date.now() - seriesCache.at < SERIES_TTL_MS) {
+    return seriesCache.map;
+  }
+
+  const map = new Map<string, number>();
+  const pages = [
+    "Mann_Co._Supply_Crate/Active_series",
+    "Mann_Co._Supply_Crate/Retired_case_series",
+  ];
+
+  for (const page of pages) {
+    try {
+      const res = await fetch(
+        `https://wiki.teamfortress.com/w/api.php?action=parse&page=${encodeURIComponent(page)}&prop=text&format=json&formatversion=2`,
+        { headers: { "User-Agent": UA } },
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { parse?: { text?: string } };
+      const html = data.parse?.text ?? "";
+      const text = html
+        .replace(/<[^>]+>/g, "\n")
+        .replace(/&nbsp;|&#160;/g, " ")
+        .replace(/&ndash;|&#8211;/g, "\u2013")
+        .replace(/&mdash;|&#8212;/g, "\u2014")
+        .replace(/&amp;/g, "&")
+        .replace(/&#039;|&apos;/g, "'")
+        .replace(/&quot;/g, '"');
+
+      for (const rawLine of text.split("\n")) {
+        const m = /Series\s*#(\d+)\s*[–—-]+\s*(.+)/.exec(rawLine.trim());
+        if (!m) continue;
+        const key = m[2].trim().toLowerCase();
+        if (key) map.set(key, Number(m[1]));
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (map.size > 0) seriesCache = { map, at: Date.now() };
+  return map;
+};
+
 export const getBpBuyRef = async (name: string): Promise<number | null> => {
-  const cached = bpCache.get(name);
+  let bpName = name.replace(/\sSeries\s#(\d+)$/i, " #$1");
+
+  if (!/\s#\d+$/.test(bpName)) {
+    const series = (await getSeriesMap()).get(bpName.toLowerCase());
+    if (series != null) bpName = `${bpName} #${series}`;
+  }
+
+  const cached = bpCache.get(bpName);
   if (cached && Date.now() - cached.at < BP_CACHE_TTL_MS) {
     return cached.value;
   }
 
+  const rate = await getRefRate();
+
+  const toRef = (l: {
+    currencies?: { keys?: number; metal?: number };
+    price?: number;
+  }): number =>
+    l.currencies
+      ? (l.currencies.keys ?? 0) * rate.keyPriceInRef +
+        (l.currencies.metal ?? 0)
+      : (l.price ?? 0);
+
   try {
     const res = await fetch(
-      `https://backpack.tf/api/classifieds/listings/snapshot?appid=440&sku=${encodeURIComponent(name)}&intent=buy`,
+      `https://backpack.tf/api/classifieds/listings/snapshot?appid=440&sku=${encodeURIComponent(bpName)}&intent=buy`,
       {
         headers: {
           "X-Auth-Token": process.env.BP_TOKEN ?? "",
@@ -187,25 +253,20 @@ export const getBpBuyRef = async (name: string): Promise<number | null> => {
       },
     );
 
-    if (!res.ok) {
-      bpCache.set(name, { value: null, at: Date.now() });
-      return null;
+    let max: number | null = null;
+
+    if (res.ok) {
+      const data = (await res.json()) as { listings?: BpListing[] };
+      for (const l of data.listings ?? []) {
+        if (l.intent !== "buy") continue;
+        const ref = toRef(l);
+        if (ref > 0 && (max === null || ref > max)) max = ref;
+      }
     }
 
-    const data = (await res.json()) as {
-      listings?: Array<{ intent: string; price: number }>;
-    };
-
-    const buys = (data.listings ?? []).filter((l) => l.intent === "buy");
-    const max = buys.reduce<number | null>(
-      (acc, l) => (acc === null || l.price > acc ? l.price : acc),
-      null,
-    );
-
-    bpCache.set(name, { value: max, at: Date.now() });
+    bpCache.set(bpName, { value: max, at: Date.now() });
     return max;
   } catch {
-    bpCache.set(name, { value: null, at: Date.now() });
     return null;
   }
 };

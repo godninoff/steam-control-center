@@ -20,8 +20,7 @@ const API = "http://localhost:4000";
 const PAGE_SIZE = 50;
 
 const STEAM_FEE_DIVISOR = 1.15;
-const CHEAP_ITEM_MAX = 10;
-const CHEAP_ITEM_NET_CAP = 1;
+const STEAM_FEE_MIN_RUB = 0.83;
 
 const Spinner = ({ className = "" }: { className?: string }) => (
   <div
@@ -376,7 +375,7 @@ const Tf2Card = ({
           type="button"
           onClick={() =>
             window.open(
-              `https://backpack.tf/classifieds?item=${encodeURIComponent(item.marketHashName)}`,
+              `https://backpack.tf/classifieds?item=${encodeURIComponent(item.marketHashName.replace(/\sSeries\s#\d+$/i, ""))}`,
               "_blank",
               "noopener,noreferrer",
             )
@@ -391,8 +390,13 @@ const Tf2Card = ({
 };
 
 const steamNet = (price: number): number => {
-  const standard = price / STEAM_FEE_DIVISOR;
-  return price < CHEAP_ITEM_MAX
-    ? Math.min(standard, CHEAP_ITEM_NET_CAP)
-    : standard;
+  let net = price / STEAM_FEE_DIVISOR;
+
+  for (let i = 0; i < 3; i++) {
+    const steamFee = Math.max(Math.floor(net * 5) / 100, STEAM_FEE_MIN_RUB);
+    const gameFee = Math.max(Math.floor(net * 10) / 100, STEAM_FEE_MIN_RUB);
+    net = price - steamFee - gameFee;
+  }
+
+  return Math.max(0, net);
 };
