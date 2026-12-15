@@ -373,13 +373,16 @@ const Tf2Card = ({
         </button>
         <button
           type="button"
-          onClick={() =>
-            window.open(
-              `https://backpack.tf/classifieds?item=${encodeURIComponent(item.marketHashName.replace(/\sSeries\s#\d+$/i, ""))}`,
-              "_blank",
-              "noopener,noreferrer",
-            )
-          }
+          onClick={() => {
+            const m = item.marketHashName.match(/\sSeries\s#(\d+)$/i);
+            const url = m
+              ? `https://backpack.tf/stats/Unique/${encodeURIComponent(
+                  item.marketHashName.slice(0, m.index),
+                )}/Tradable/Craftable/${m[1]}`
+              : `https://backpack.tf/classifieds?item=${encodeURIComponent(item.marketHashName)}`;
+
+            window.open(url, "_blank", "noopener,noreferrer");
+          }}
           className="cursor-pointer text-emerald-400 hover:underline"
         >
           backpack.tf
