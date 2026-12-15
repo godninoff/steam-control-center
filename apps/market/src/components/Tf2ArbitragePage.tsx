@@ -14,8 +14,14 @@ type Tf2RefRate = {
   refRateRub: number;
 };
 
+type SteamSellOrder = { price: number; quantity: number };
+
 const API = "http://localhost:4000";
 const PAGE_SIZE = 50;
+
+const STEAM_FEE_DIVISOR = 1.15;
+const CHEAP_ITEM_MAX = 10;
+const CHEAP_ITEM_NET_CAP = 1;
 
 const Spinner = ({ className = "" }: { className?: string }) => (
   <div
@@ -65,9 +71,9 @@ const RefRateBlock = ({
   }
 
   const stats = [
-    { label: "Ключ (Steam)", value: `${rate.keyPriceRub.toFixed(2)} ₽` },
+    { label: "Ключ (Steam)", value: rate.keyPriceRub.toFixed(2) },
     { label: "Ключ (BP buy)", value: `${rate.keyPriceInRef.toFixed(2)} ref` },
-    { label: "Курс", value: `${rate.refRateRub} ₽/ref` },
+    { label: "Курс", value: `${rate.refRateRub} / ref` },
   ];
 
   return (
@@ -143,7 +149,7 @@ export const Tf2ArbitragePage = () => {
       <div>
         <h2 className="text-lg font-semibold text-white">TF2 арбитраж</h2>
         <p className="mt-1 text-sm text-slate-500">
-          Инструменты TF2 от 2.50 ₽ против buy-ордеров backpack.tf
+          Предметы TF2 против buy-ордеров backpack.tf
         </p>
       </div>
 
@@ -165,7 +171,7 @@ export const Tf2ArbitragePage = () => {
           onClick={() => load(0, false, sort)}
           className="cursor-pointer rounded border px-4 py-2"
         >
-          Загрузить инструменты
+          Загрузить предметы
         </button>
       )}
 
@@ -202,18 +208,28 @@ const Tf2Card = ({
   rate: Tf2RefRate | null;
 }) => {
   const [bpRef, setBpRef] = useState<number | null | undefined>(undefined);
+  const [sellData, setSellData] = useState<SteamSellOrder[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showAllOrders, setShowAllOrders] = useState(false);
 
-  const loadBpRef = () => {
+  const loadOrders = () => {
     setLoading(true);
+    const name = encodeURIComponent(item.marketHashName);
 
-    fetch(
-      `${API}/api/tf2/bp-buy?name=${encodeURIComponent(item.marketHashName)}`,
-    )
-      .then((r) => r.json())
-      .then((d) => setBpRef(d.bpBuyRef))
+    Promise.all([
+      fetch(`${API}/api/tf2/bp-buy?name=${name}`).then((r) => r.json()),
+      fetch(`${API}/api/steam-sell-orders?appid=440&name=${name}`).then((r) =>
+        r.json(),
+      ),
+    ])
+      .then(([bp, steam]) => {
+        setBpRef(bp.bpBuyRef);
+        setSellData(steam.sellOrders ?? []);
+      })
       .finally(() => setLoading(false));
   };
+
+  const bpCost = rate != null && bpRef != null ? bpRef * rate.refRateRub : null;
 
   return (
     <div className="relative rounded-lg border p-3">
@@ -234,21 +250,112 @@ const Tf2Card = ({
         {item.name}
       </div>
 
-      <div>{item.steamPriceRub.toLocaleString("ru-RU")} ₽</div>
+      <div>{item.steamPriceRub.toLocaleString("ru-RU")}</div>
 
       {bpRef === undefined ? (
         <button
           type="button"
-          onClick={loadBpRef}
+          onClick={loadOrders}
           disabled={loading}
           className="mt-1 cursor-pointer rounded border px-2 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {loading ? <CardLoader /> : "Цена в рефах"}
+          {loading ? <CardLoader /> : "Сравнить с BP"}
         </button>
       ) : bpRef === null ? (
-        <div className="text-sm opacity-60">Ордеров нет</div>
+        <div className="text-sm opacity-60">Нет buy-ордеров на BP</div>
       ) : (
-        <RefResult item={item} bpRef={bpRef} rate={rate} />
+        <div className="mt-1 text-sm">
+          <span className="font-semibold">{bpRef} ref</span>
+          {bpCost != null && (
+            <span className="ml-1 opacity-60">
+              ≈{" "}
+              {bpCost.toLocaleString("ru-RU", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </span>
+          )}
+        </div>
+      )}
+
+      {sellData != null && (
+        <div className="mt-1 text-sm">
+          {sellData.length === 0 ? (
+            <div className="opacity-60">Ордеров на стиме нет</div>
+          ) : (
+            <>
+              <div className="mt-1 flex items-center gap-2 text-xs opacity-50">
+                <span className="w-16">Цена</span>
+                <span className="w-10 text-center">Кол-во</span>
+                <span className="w-20 text-right">Без комиссии</span>
+                <span className="flex-1 text-right">Профит</span>
+              </div>
+
+              <div className="mt-1 space-y-1">
+                {sellData
+                  .slice(0, showAllOrders ? sellData.length : 5)
+                  .map((order, index) => {
+                    const net = steamNet(order.price);
+                    const profit = bpCost != null ? net - bpCost : null;
+                    const percent =
+                      bpCost != null && bpCost > 0
+                        ? ((net - bpCost) / bpCost) * 100
+                        : null;
+
+                    return (
+                      <div key={index} className="flex items-center gap-2">
+                        <span className="w-16 font-semibold tabular-nums">
+                          {order.price.toLocaleString("ru-RU")}
+                        </span>
+                        <span className="w-10 text-center opacity-60">
+                          × {order.quantity}
+                        </span>
+                        <span className="w-20 text-right tabular-nums opacity-60">
+                          {net.toLocaleString("ru-RU", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </span>
+                        {profit != null && (
+                          <span
+                            className="flex-1 text-right tabular-nums"
+                            style={{
+                              color: profit > 0 ? "#22c550" : "#ef4444",
+                            }}
+                          >
+                            {profit > 0 ? "+" : ""}
+                            {profit.toLocaleString("ru-RU", {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                            {percent != null && (
+                              <>
+                                {" ("}
+                                {percent > 0 ? "+" : ""}
+                                {percent.toFixed(2)}%)
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {sellData.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllOrders((prev) => !prev)}
+                  className="mt-1 cursor-pointer text-xs text-violet-400 hover:text-violet-300"
+                >
+                  {showAllOrders
+                    ? "Свернуть ▲"
+                    : `Показать ещё ${Math.min(20, sellData.length) - 5} ▼`}
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       <div className="mt-2 flex gap-3 text-sm">
@@ -283,44 +390,9 @@ const Tf2Card = ({
   );
 };
 
-const RefResult = ({
-  item,
-  bpRef,
-  rate,
-}: {
-  item: Tf2Tool;
-  bpRef: number;
-  rate: Tf2RefRate | null;
-}) => {
-  if (rate === null) {
-    return <div className="mt-1 text-sm opacity-60">Ждём курс рефа…</div>;
-  }
-
-  const bpValueRub = bpRef * rate.refRateRub;
-  const profit = bpValueRub - item.steamPriceRub;
-  const percent =
-    item.steamPriceRub > 0 ? (profit / item.steamPriceRub) * 100 : 0;
-
-  return (
-    <div className="mt-1 text-sm">
-      <div className="opacity-60">Buy-ордер backpack.tf:</div>
-      <div>
-        <span className="font-semibold">{bpRef} ref</span>
-        <span className="ml-1 font-normal opacity-60">
-          ≈ {bpValueRub.toLocaleString("ru-RU", { minimumFractionDigits: 2 })} ₽
-        </span>
-      </div>
-      <div
-        className="font-semibold"
-        style={{ color: profit > 0 ? "#22c550" : "#ef4444" }}
-      >
-        Разница: {profit > 0 ? "+" : ""}
-        {profit.toLocaleString("ru-RU", { minimumFractionDigits: 2 })} ₽
-        <span className="ml-1 text-sm font-normal">
-          ({percent > 0 ? "+" : ""}
-          {percent.toFixed(2)}%)
-        </span>
-      </div>
-    </div>
-  );
+const steamNet = (price: number): number => {
+  const standard = price / STEAM_FEE_DIVISOR;
+  return price < CHEAP_ITEM_MAX
+    ? Math.min(standard, CHEAP_ITEM_NET_CAP)
+    : standard;
 };

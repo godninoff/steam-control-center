@@ -6,6 +6,7 @@ import {
 import { getStoredSteamCatalog } from "../services/catalog";
 import { getSteamBuyOrder } from "../services/steam-buy-order";
 import type { SteamCurrency } from "../services/steam-buy-order";
+import { getActiveSteamSession } from "../services/steam-session";
 
 const router = Router();
 
@@ -14,11 +15,10 @@ const SALES_CHUNK = 100;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
-// Предмет для расчёта курса: дешёвый, всегда в продаже
 const RATE_ITEM = "Chroma 2 Case";
 
 let rateCache: { value: number; fetchedAt: number } | null = null;
-const RATE_TTL_MS = 60 * 60 * 1000; // час
+const RATE_TTL_MS = 60 * 60 * 1000;
 
 async function fetchSteamPrice(
   hashName: string,
@@ -48,7 +48,6 @@ router.get("/steam-rate", async (_req, res) => {
     ]);
 
     if (!rub || !uah) {
-      // свежий курс не посчитался — отдаём старый из кэша, если есть
       if (rateCache) {
         return res.json({ rate: rateCache.value, cached: true, stale: true });
       }
@@ -68,13 +67,14 @@ router.get("/steam-rate", async (_req, res) => {
 
 type SteamSellOrder = { price: number; quantity: number };
 
-const getSteamSellOrdersTop = async (
+const fromOrderbook = async (
   hashName: string,
+  appid: number,
 ): Promise<SteamSellOrder[]> => {
   const url = new URL("https://steamcommunity.com/market/orderbook");
   url.search = new URLSearchParams({
     q: "Load",
-    qp: JSON.stringify([730, hashName]),
+    qp: JSON.stringify([appid, hashName]),
     cc: "RU",
     l: "russian",
     currency: "5",
@@ -84,7 +84,7 @@ const getSteamSellOrdersTop = async (
     headers: {
       "User-Agent": UA,
       Accept: "application/json",
-      Referer: `https://steamcommunity.com/market/listings/730/${encodeURIComponent(hashName)}`,
+      Referer: `https://steamcommunity.com/market/listings/${appid}/${encodeURIComponent(hashName)}`,
       "x-valve-request-type": "queryAction",
     },
   });
@@ -98,8 +98,7 @@ const getSteamSellOrdersTop = async (
 
   const outer = JSON.parse(raw);
   const payload = "success" in outer ? outer : outer.data;
-  if (!payload?.success)
-    throw new Error("success=false — проверь имя предмета");
+  if (!payload?.success) return [];
 
   const flat = payload.data?.rgCompactSellOrders;
   if (!Array.isArray(flat)) return [];
@@ -110,6 +109,64 @@ const getSteamSellOrdersTop = async (
   }
 
   return orders.sort((a, b) => a.price - b.price).slice(0, 20);
+};
+
+const fromRender = async (
+  hashName: string,
+  appid: number,
+): Promise<SteamSellOrder[]> => {
+  const session = getActiveSteamSession();
+
+  const res = await fetch(
+    `https://steamcommunity.com/market/listings/${appid}/${encodeURIComponent(hashName)}/render/?start=0&count=10&language=english&format=json`,
+    {
+      headers: {
+        "User-Agent": UA,
+        Accept: "application/json",
+        Referer: `https://steamcommunity.com/market/listings/${appid}/${encodeURIComponent(hashName)}`,
+        ...(session
+          ? { Cookie: `steamLoginSecure=${session.steamLoginSecure}` }
+          : {}),
+      },
+    },
+  );
+
+  if (res.status === 429) throw new Error("лимит стима (429)");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+  const raw = await res.text();
+  if (raw.trimStart().startsWith("<"))
+    throw new Error("пришел HTML вместо JSON");
+
+  const data = JSON.parse(raw) as {
+    listinginfo?: Record<
+      string,
+      { converted_price?: number; converted_fee?: number }
+    >;
+  };
+
+  const prices = Object.values(data.listinginfo ?? {})
+    .map((l) => ((l.converted_price ?? 0) + (l.converted_fee ?? 0)) / 100)
+    .filter((p) => p > 0)
+    .sort((a, b) => a - b);
+
+  const orders: SteamSellOrder[] = [];
+  for (const price of prices) {
+    const same = orders.find((o) => o.price === price);
+    if (same) same.quantity += 1;
+    else orders.push({ price, quantity: 1 });
+  }
+
+  return orders.slice(0, 20);
+};
+
+const getSteamSellOrdersTop = async (
+  hashName: string,
+  appid: number = 730,
+): Promise<SteamSellOrder[]> => {
+  const book = await fromOrderbook(hashName, appid);
+  if (book.length > 0) return book;
+  return fromRender(hashName, appid);
 };
 
 router.get("/market-items", async (req, res) => {
@@ -167,7 +224,6 @@ router.get("/market-items", async (req, res) => {
 
     const total = rows.length;
 
-    // продажи тянем для ВСЕГО диапазона, батчами по 100
     for (let i = 0; i < rows.length; i += SALES_CHUNK) {
       const chunk = rows.slice(i, i + SALES_CHUNK);
       const sales = await getSales7dBatch(chunk.map((r) => r.marketHashName));
@@ -176,7 +232,6 @@ router.get("/market-items", async (req, res) => {
       }
     }
 
-    // главная сортировка — по продажам за неделю, при равных — по цене
     rows.sort(
       (a, b) =>
         (b.sales7d ?? 0) - (a.sales7d ?? 0) ||
@@ -222,11 +277,12 @@ router.get("/steam-buy-order", async (req, res) => {
 
 router.get("/steam-sell-orders", async (req, res) => {
   const name = String(req.query.name ?? "");
+  const appid = Number(req.query.appid ?? 730);
 
   if (!name) return res.status(400).json({ error: "name is required" });
 
   try {
-    const sellOrders = await getSteamSellOrdersTop(name);
+    const sellOrders = await getSteamSellOrdersTop(name, appid);
 
     res.json({
       marketHashName: name,
