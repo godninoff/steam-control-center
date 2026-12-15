@@ -92,18 +92,26 @@ const parsePriceString = (value: string): number => {
   return Number.isFinite(num) ? num : 0;
 };
 
+const TYPE_TAGS: Record<string, string> = {
+  tool: "TF_T",
+  crate: "Supply Crate",
+};
+
 export const fetchTf2Tools = async (
   start: number,
   limit: number,
   sort: "price" | "quantity",
+  types: string[] = [],
 ): Promise<{ total: number; items: Tf2Tool[] }> => {
   const session = getActiveSteamSession();
   if (!session) throw new Error("Steam session not found");
 
+  const tags = types.map((t) => TYPE_TAGS[t]).filter(Boolean);
+
   const query: SteamActionQuery[] = [
     {
       appid: 440,
-      filters: {},
+      filters: tags.length > 0 ? { Type: tags } : {},
       price: { eCurrency: 5 },
       accessoryFilters: {},
       sort: sort === "quantity" ? 4 : 2,
@@ -156,6 +164,7 @@ export const fetchTf2Tools = async (
       const listings = it.cSellOrders ?? 0;
 
       if (!name || price <= 0 || price < MIN_PRICE_RUB) return null;
+      if (/\([^()]+\)$/.test(name)) return null;
 
       return {
         name,

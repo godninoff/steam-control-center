@@ -5,6 +5,7 @@ import { getMarketHistory } from "../model/repository";
 import type { MarketHistoryItem } from "../model/types";
 
 const IS_UAH = import.meta.env.VITE_UAH === "1";
+const API = "http://localhost:4000";
 
 type PriceCellProps = {
   mine: number;
@@ -164,14 +165,34 @@ const COLUMNS: ColumnDef[] = [
 export const LotsTable = () => {
   const { lots, error, reload } = useLots(30000);
   const [history, setHistory] = useState<MarketHistoryItem[]>([]);
+
   const [rate, setRate] = useState(1);
 
   useEffect(() => {
     const steamId = localStorage.getItem("steamId");
     if (!steamId) return;
-    getMarketHistory(steamId)
-      .then(({ items }) => setHistory(items))
-      .catch(() => setHistory([]));
+
+    let alive = true;
+
+    (async () => {
+      let start = 0;
+
+      while (alive) {
+        try {
+          const { items, nextStart } = await getMarketHistory(steamId, start);
+          if (!alive) return;
+          setHistory((prev) => [...prev, ...items]);
+          if (nextStart == null) break;
+          start = nextStart;
+        } catch {
+          break;
+        }
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -233,12 +254,20 @@ export const LotsTable = () => {
     },
   ];
 
-  const setMarketPrice = async (lot: Lot) => {
-    if (!lot.market_price) return;
-    const newPrice = Math.max(1, lot.market_price - 0.01);
+  const bumpLot = async (lot: Lot) => {
+    const base = Math.min(lot.price, lot.market_price ?? lot.price);
+    const newPrice = Math.max(1, base - 0.01);
     if (newPrice >= lot.price) return;
-    await fetch(`/api/set-price/${lot.item_id}/${newPrice}`);
-    reload();
+
+    try {
+      const res = await fetch(
+        `${API}/api/set-price/${lot.item_id}/${newPrice}`,
+      );
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      reload();
+    } catch (e) {
+      console.error("set-price error:", e);
+    }
   };
 
   if (error) {
@@ -361,10 +390,8 @@ export const LotsTable = () => {
                   <td className={CELL_RIGHT}>
                     <button
                       type="button"
-                      onClick={() => setMarketPrice(lot)}
-                      disabled={
-                        !lot.market_price || lot.price <= lot.market_price
-                      }
+                      onClick={() => bumpLot(lot)}
+                      disabled={lot.price <= 1}
                       className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
                     >
                       Подогнать

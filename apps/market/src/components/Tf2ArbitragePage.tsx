@@ -98,6 +98,7 @@ const RefRateBlock = ({
 export const Tf2ArbitragePage = () => {
   const [rate, setRate] = useState<Tf2RefRate | null>(null);
   const [sort, setSort] = useState<"price" | "quantity">("quantity");
+  const [types, setTypes] = useState<string[]>([]);
   const [items, setItems] = useState<Tf2Tool[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -109,6 +110,7 @@ export const Tf2ArbitragePage = () => {
       from: number,
       append: boolean,
       currentSort: "price" | "quantity",
+      currentTypes: string[],
     ) => {
       setLoading(true);
       try {
@@ -116,6 +118,7 @@ export const Tf2ArbitragePage = () => {
           start: String(from),
           limit: String(PAGE_SIZE),
           sort: currentSort,
+          types: currentTypes.join(","),
         });
 
         const res = await fetch(`${API}/api/tf2/tools?${params}`);
@@ -133,12 +136,22 @@ export const Tf2ArbitragePage = () => {
     [],
   );
 
-  const changeSort = (value: "price" | "quantity") => {
-    setSort(value);
+  const reload = (nextSort: "price" | "quantity", nextTypes: string[]) => {
+    setSort(nextSort);
+    setTypes(nextTypes);
     setLoaded(false);
     setItems([]);
     setOffset(0);
-    load(0, false, value);
+    load(0, false, nextSort, nextTypes);
+  };
+
+  const changeSort = (value: "price" | "quantity") => reload(value, types);
+
+  const toggleType = (value: string) => {
+    const next = types.includes(value)
+      ? types.filter((t) => t !== value)
+      : [...types, value];
+    reload(sort, next);
   };
 
   return (
@@ -161,13 +174,31 @@ export const Tf2ArbitragePage = () => {
           <option value="quantity">Популярные</option>
           <option value="price">Дешёвые сначала</option>
         </select>
+
+        {[
+          { value: "tool", label: "Инструменты" },
+          { value: "crate", label: "Ящики" },
+        ].map(({ value, label }) => (
+          <label
+            key={value}
+            className="flex cursor-pointer items-center gap-1 text-sm"
+          >
+            <input
+              type="checkbox"
+              checked={types.includes(value)}
+              onChange={() => toggleType(value)}
+            />
+            {label}
+          </label>
+        ))}
+
         {loading && <Spinner className="h-5 w-5" />}
       </div>
 
       {items.length === 0 && !loading && (
         <button
           type="button"
-          onClick={() => load(0, false, sort)}
+          onClick={() => load(0, false, sort, types)}
           className="cursor-pointer rounded border px-4 py-2"
         >
           Загрузить предметы
@@ -183,7 +214,7 @@ export const Tf2ArbitragePage = () => {
       {loaded && items.length < total && (
         <button
           disabled={loading}
-          onClick={() => load(offset, true, sort)}
+          onClick={() => load(offset, true, sort, types)}
           className="mt-4 cursor-pointer rounded border px-4 py-2 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Подгрузить ещё {PAGE_SIZE}
@@ -375,11 +406,30 @@ const Tf2Card = ({
           type="button"
           onClick={() => {
             const m = item.marketHashName.match(/\sSeries\s#(\d+)$/i);
+            let name = item.marketHashName.replace(
+              /^(?:Professional |Specialized )?Killstreak (?!Kit|Faber)/,
+              "",
+            );
+            let quality = "Unique";
+            for (const q of [
+              "Unusual",
+              "Strange",
+              "Genuine",
+              "Vintage",
+              "Haunted",
+              "Collector's",
+            ]) {
+              if (name.startsWith(`${q} `)) {
+                quality = q;
+                name = name.slice(q.length + 1);
+                break;
+              }
+            }
             const url = m
-              ? `https://backpack.tf/stats/Unique/${encodeURIComponent(
-                  item.marketHashName.slice(0, m.index),
+              ? `https://backpack.tf/stats/${quality}/${encodeURIComponent(
+                  name.slice(0, name.length - m[0].length),
                 )}/Tradable/Craftable/${m[1]}`
-              : `https://backpack.tf/classifieds?item=${encodeURIComponent(item.marketHashName)}`;
+              : `https://backpack.tf/stats/${quality}/${encodeURIComponent(name)}/Tradable/Craftable`;
 
             window.open(url, "_blank", "noopener,noreferrer");
           }}
