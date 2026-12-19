@@ -181,7 +181,7 @@ router.get("/lots", async (_req, res) => {
         const name = String(i.i_market_hash_name ?? i.i_name ?? "");
         const category = heToCategory(i.he_name);
         const weaponName = getWeaponName(name);
-        const image = `https://cdn.csgo.com/item/${name.replace(/ /g, "+")}/150.png`;
+        const image = `https://cdn2.csgo.com/item/image/width=512/${encodeURIComponent(name)}.webp`;
 
         let url: string;
         if (category && WEAPON_CATEGORIES.includes(category)) {
@@ -255,12 +255,37 @@ router.get("/offers/:name", async (req, res) => {
 router.get("/set-price/:item_id/:price", async (req, res) => {
   try {
     const price = Math.round(Number(req.params.price) * 100);
+
+    if (!Number.isFinite(price) || price <= 0) {
+      return res.status(400).json({
+        ok: false,
+        error: "Некорректная цена",
+      });
+    }
+
     const resMarket = await throttledFetch(
       `${BASE}/SetPrice/${req.params.item_id}/${price}/?key=${KEY}`,
     );
-    res.json(await resMarket.json());
+
+    const data = await resMarket.json();
+
+    if (!resMarket.ok || data?.success === false || data?.error) {
+      return res.status(502).json({
+        ok: false,
+        error: data?.error ?? "Маркет не подтвердил изменение цены",
+        raw: data,
+      });
+    }
+
+    res.json({
+      ok: true,
+      result: data,
+    });
   } catch (e) {
-    res.status(502).json({ ok: false, error: (e as Error).message });
+    res.status(502).json({
+      ok: false,
+      error: (e as Error).message,
+    });
   }
 });
 

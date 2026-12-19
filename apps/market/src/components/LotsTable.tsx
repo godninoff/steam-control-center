@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useLots } from "../hooks/useLots";
 import type { Lot } from "../hooks/useLots";
 import { getMarketHistory } from "../model/repository";
@@ -12,8 +12,12 @@ type PriceCellProps = {
   market: number | null;
 };
 
+type Purchase = {
+  price: number;
+};
+
 type PurchaseCellProps = PriceCellProps & {
-  prices: number[] | undefined;
+  purchases: Purchase[];
 };
 
 type ColumnDef = {
@@ -100,41 +104,28 @@ const PriceCell = ({ mine, market }: PriceCellProps) => {
   );
 };
 
-const PurchaseCell = ({ prices, mine, market }: PurchaseCellProps) => {
-  if (!prices?.length) {
+const PurchaseCell = ({ purchases, mine, market }: PurchaseCellProps) => {
+  if (!purchases.length) {
     return <span className={MUTED}>—</span>;
   }
-  const avg = prices.reduce((sum, p) => sum + p, 0) / prices.length;
+
   return (
     <span className="flex flex-col items-end">
-      {prices.map((p, i) => (
+      {purchases.map(({ price }, i) => (
         <span key={i} className={`whitespace-nowrap ${NUM} text-slate-400`}>
-          {money(p)}
+          {money(price)}
           <span
-            className={`ml-2 text-xs font-semibold ${marginClass(mine, p)}`}
+            className={`ml-2 text-xs font-semibold ${marginClass(mine, price)}`}
           >
-            {marginPct(mine, p)}
+            {marginPct(mine, price)}
           </span>
           {market != null && (
-            <span className={`ml-1.5 text-xs ${marginClass(market, p)}`}>
-              {marginPct(market, p)}
+            <span className={`ml-1.5 text-xs ${marginClass(market, price)}`}>
+              {marginPct(market, price)}
             </span>
           )}
         </span>
       ))}
-      <span
-        className={`mt-0.5 whitespace-nowrap text-xs font-semibold ${NUM} text-slate-300`}
-      >
-        ср. {money(avg)}
-        <span className={`ml-2 ${marginClass(mine, avg)}`}>
-          {marginPct(mine, avg)}
-        </span>
-        {market != null && (
-          <span className={`ml-1.5 ${marginClass(market, avg)}`}>
-            {marginPct(market, avg)}
-          </span>
-        )}
-      </span>
     </span>
   );
 };
@@ -165,6 +156,12 @@ const COLUMNS: ColumnDef[] = [
 export const LotsTable = () => {
   const { lots, error, reload } = useLots(30000);
   const [history, setHistory] = useState<MarketHistoryItem[]>([]);
+  const [expandedLots, setExpandedLots] = useState<Set<string>>(new Set());
+  const [movingLots, setMovingLots] = useState<Set<string>>(new Set());
+  const [notice, setNotice] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
 
   const [rate, setRate] = useState(1);
 
@@ -211,21 +208,26 @@ export const LotsTable = () => {
 
   const purchaseStats = useMemo(() => {
     const byName = new Map<string, MarketHistoryItem[]>();
+
     for (const item of history) {
       if (item.type !== "buy" || !item.marketHashName) continue;
+
       const arr = byName.get(item.marketHashName) ?? [];
       arr.push(item);
       byName.set(item.marketHashName, arr);
     }
+
     const map = new Map<string, number[]>();
+
     for (const [name, items] of byName) {
       const prices = items
         .sort((a, b) => dateTs(b.date) - dateTs(a.date))
-        .slice(0, 3)
         .map(toRub)
         .filter((p): p is number => p !== null);
+
       map.set(name, prices);
     }
+
     return map;
   }, [history, rate]);
 
@@ -257,16 +259,40 @@ export const LotsTable = () => {
   const bumpLot = async (lot: Lot) => {
     const base = Math.min(lot.price, lot.market_price ?? lot.price);
     const newPrice = Math.max(1, base - 0.01);
-    if (newPrice >= lot.price) return;
+
+    if (newPrice >= lot.price || movingLots.has(lot.id)) return;
+
+    setMovingLots((prev) => new Set(prev).add(lot.id));
+    setNotice(null);
 
     try {
       const res = await fetch(
         `${API}/api/set-price/${lot.item_id}/${newPrice}`,
       );
-      if (!res.ok) throw new Error(`status ${res.status}`);
+
+      const data = await res.json();
+
+      if (!res.ok || data.ok !== true) {
+        throw new Error(data.error || `Ошибка сервера: ${res.status}`);
+      }
+
+      setNotice({
+        type: "success",
+        message: `Цена ${lot.name} успешно изменена`,
+      });
+
       reload();
     } catch (e) {
-      console.error("set-price error:", e);
+      setNotice({
+        type: "error",
+        message: e instanceof Error ? e.message : "Не удалось изменить цену",
+      });
+    } finally {
+      setMovingLots((prev) => {
+        const next = new Set(prev);
+        next.delete(lot.id);
+        return next;
+      });
     }
   };
 
@@ -291,6 +317,30 @@ export const LotsTable = () => {
         ))}
       </div>
 
+      {notice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-sm ${
+            notice.type === "success"
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-400"
+          }`}
+        >
+          <span>
+            {notice.type === "success" ? "✓ " : "✕ "}
+            {notice.message}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="ml-4 opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className={`overflow-x-auto ${CARD}`}>
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div>
@@ -301,6 +351,7 @@ export const LotsTable = () => {
                 : "Лотов на продаже нет"}
             </p>
           </div>
+
           <button
             type="button"
             onClick={reload}
@@ -339,66 +390,146 @@ export const LotsTable = () => {
             </thead>
 
             <tbody className="divide-y divide-slate-800/80">
-              {lots.map((lot) => (
-                <tr key={lot.id} className="transition hover:bg-slate-800/40">
-                  <td className={CELL}>
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-linear-to-br from-slate-800 to-slate-900 ring-1 ring-slate-700/60">
-                        <img
-                          src={lot.image}
-                          alt={lot.name}
-                          loading="lazy"
-                          className="h-9 w-auto"
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).style.display =
-                              "none";
-                          }}
-                        />
-                      </div>
-                      <a
-                        href={lot.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-medium text-slate-200 transition hover:text-emerald-400"
-                      >
-                        {lot.name}
-                      </a>
-                    </div>
-                  </td>
+              {lots.map((lot) => {
+                const sameNameLotsCount = lots.filter(
+                  (item) => item.name === lot.name,
+                ).length;
 
-                  <td
-                    className={`${CELL_RIGHT} text-base font-bold ${NUM} text-white`}
-                  >
-                    {money(lot.price)}
-                  </td>
-                  <td className={CELL_RIGHT}>
-                    <PriceCell
-                      mine={lot.price}
-                      market={lot.market_price ?? null}
-                    />
-                  </td>
-                  <td className={CELL_RIGHT}>
-                    <PurchaseCell
-                      prices={purchaseStats.get(lot.name)}
-                      mine={lot.price}
-                      market={lot.market_price ?? null}
-                    />
-                  </td>
-                  <td className={`${CELL} text-center`}>
-                    <StatusBadge position={lot.position} />
-                  </td>
-                  <td className={CELL_RIGHT}>
-                    <button
-                      type="button"
-                      onClick={() => bumpLot(lot)}
-                      disabled={lot.price <= 1}
-                      className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
-                    >
-                      Подогнать
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                const purchases = (purchaseStats.get(lot.name) ?? []).slice(
+                  0,
+                  sameNameLotsCount,
+                );
+
+                const isExpanded = expandedLots.has(lot.id);
+                const extraPurchases = purchases.slice(3);
+                const isMoving = movingLots.has(lot.id);
+
+                return (
+                  <React.Fragment key={lot.id}>
+                    <tr className="transition hover:bg-slate-800/40">
+                      <td className={CELL}>
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-10 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-linear-to-br from-slate-800 to-slate-900 ring-1 ring-slate-700/60">
+                            <img
+                              src={lot.image}
+                              alt={lot.name}
+                              loading="lazy"
+                              className="h-9 w-auto"
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).style.display =
+                                  "none";
+                              }}
+                            />
+                          </div>
+
+                          <a
+                            href={lot.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-slate-200 transition hover:text-emerald-400"
+                          >
+                            {lot.name}
+                          </a>
+                        </div>
+                      </td>
+
+                      <td
+                        className={`${CELL_RIGHT} text-base font-bold ${NUM} text-white`}
+                      >
+                        {money(lot.price)}
+                      </td>
+
+                      <td className={CELL_RIGHT}>
+                        <PriceCell
+                          mine={lot.price}
+                          market={lot.market_price ?? null}
+                        />
+                      </td>
+
+                      <td className={CELL_RIGHT}>
+                        <div className="flex flex-col items-end gap-2">
+                          <PurchaseCell
+                            purchases={purchases
+                              .slice(
+                                0,
+                                sameNameLotsCount > 3 ? 3 : sameNameLotsCount,
+                              )
+                              .map((price) => ({ price }))}
+                            mine={lot.price}
+                            market={lot.market_price ?? null}
+                          />
+
+                          {extraPurchases.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLots((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(lot.id)) next.delete(lot.id);
+                                  else next.add(lot.id);
+                                  return next;
+                                })
+                              }
+                              className="text-xs text-sky-400 hover:text-sky-300"
+                            >
+                              {isExpanded
+                                ? "Скрыть"
+                                : `Ещё ${extraPurchases.length}`}
+                              <span
+                                className={`ml-1 inline-block transition-transform ${
+                                  isExpanded ? "rotate-180" : ""
+                                }`}
+                              >
+                                ▼
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className={`${CELL} text-center`}>
+                        <StatusBadge position={lot.position} />
+                      </td>
+
+                      <td className={CELL_RIGHT}>
+                        <button
+                          type="button"
+                          onClick={() => bumpLot(lot)}
+                          disabled={lot.price <= 1 || isMoving}
+                          className="min-w-24 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+                        >
+                          {isMoving ? "Перемещение…" : "В топ"}
+                        </button>
+                      </td>
+                    </tr>
+
+                    {isExpanded && extraPurchases.length > 0 && (
+                      <tr className="bg-slate-900/40">
+                        <td colSpan={6} className="px-5 py-4">
+                          <div className="flex flex-col items-end gap-2">
+                            {extraPurchases.map((price, index) => (
+                              <span
+                                key={index}
+                                className="text-sm text-slate-400"
+                              >
+                                {money(price)}
+                                <span
+                                  className={`ml-2 text-xs ${marginClass(
+                                    lot.price,
+                                    price,
+                                  )}`}
+                                >
+                                  {marginPct(lot.price, price)}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         )}
