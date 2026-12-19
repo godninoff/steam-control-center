@@ -11,27 +11,52 @@ const STEAM_ID64 = process.env.STEAM_ID64 ?? "";
 const STEAM_API_KEY = process.env.STEAM_API_KEY ?? "";
 const STEAM_VANITY = process.env.STEAM_VANITY ?? "";
 
-async function getSteamPrice(
+const getSteamPrice = async (
   hashName: string,
   currency: string,
-): Promise<string | null> {
+): Promise<string | null> => {
   const url = `https://steamcommunity.com/market/priceoverview/?appid=730&currency=${currency}&market_hash_name=${encodeURIComponent(hashName)}`;
   const res = await fetch(url, { headers: { "User-Agent": UA } });
   if (!res.ok) return null;
   const data = await res.json();
   return data?.success ? (data.lowest_price ?? null) : null;
-}
+};
 
-function netOfFee(lowest: string): string | null {
+const netOfFee = (lowest: string): string | null => {
   const m = lowest
     .replace(/\u00A0/g, "")
     .replace(",", ".")
     .match(/([\d.]+)/);
   if (!m) return null;
-  return `${(parseFloat(m[1]) / 1.15).toFixed(2)} ₽`;
-}
+  return `${(Number.parseFloat(m[1]) / 1.15).toFixed(2)} ₽`;
+};
 
-async function getOrderBook(hashName: string, currency: string) {
+type BookRow = { price: string; quantity: number };
+
+type OrderBook = {
+  buys: BookRow[];
+  sells: BookRow[];
+  top: {
+    bestBuy: string | null;
+    bestSell: string | null;
+    totalBuyOrders: number | null;
+    totalSellOrders: number | null;
+  };
+};
+
+const toRows = (flat: unknown): BookRow[] => {
+  if (!Array.isArray(flat)) return [];
+  const rows: BookRow[] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    rows.push({ price: (flat[i] / 100).toFixed(2), quantity: flat[i + 1] });
+  }
+  return rows.slice(0, 50);
+};
+
+const getOrderBook = async (
+  hashName: string,
+  currency: string,
+): Promise<OrderBook> => {
   const url = new URL("https://steamcommunity.com/market/orderbook");
   url.search = new URLSearchParams({
     q: "Load",
@@ -58,21 +83,11 @@ async function getOrderBook(hashName: string, currency: string) {
     throw new Error("пришел HTML вместо JSON");
 
   const outer = JSON.parse(raw);
-
   const payload = "success" in outer ? outer : outer.data;
   if (!payload?.success)
     throw new Error("success=false — проверь имя предмета");
 
   const d = payload.data;
-
-  const toRows = (flat: unknown) => {
-    if (!Array.isArray(flat)) return [];
-    const rows: { price: string; quantity: number }[] = [];
-    for (let i = 0; i + 1 < flat.length; i += 2) {
-      rows.push({ price: (flat[i] / 100).toFixed(2), quantity: flat[i + 1] });
-    }
-    return rows.slice(0, 50);
-  };
 
   return {
     buys: toRows(d.rgCompactBuyOrders),
@@ -86,35 +101,43 @@ async function getOrderBook(hashName: string, currency: string) {
       totalSellOrders: d.cSellOrders ?? null,
     },
   };
-}
+};
 
-async function getMyPurchases(name: string, limit: number) {
-  const dateEnd = Math.floor(Date.now() / 1000);
-  const date = dateEnd - 30 * 24 * 3600; // покупки за последние 30 дней
+type HistoryEntry = {
+  market_hash_name: string | null;
+  event: string;
+  time: number;
+  paid?: string;
+};
 
+const getMyPurchases = async (
+  name: string,
+  limit: number,
+): Promise<HistoryEntry[]> => {
   const res = await fetch(
-    `https://market.csgo.com/api/v2/history?key=${MARKET_API_KEY}&date=${date}&date_end=${dateEnd}`,
+    `https://market.csgo.com/api/v2/history?key=${MARKET_API_KEY}`,
   );
   if (!res.ok) throw new Error(`market.csgo HTTP ${res.status}`);
 
   const data = (await res.json()) as {
     success: boolean;
-    data?: {
-      market_hash_name: string | null;
-      event: string;
-      stage: string;
-      time: number;
-      paid?: string;
-    }[];
+    data?: HistoryEntry[];
   };
   if (!data.success) throw new Error("market.csgo: success=false");
 
-  return (data.data ?? [])
-    .filter((d) => d.event === "buy" && d.market_hash_name === name)
+  const seen = new Set<string>();
+  const result: HistoryEntry[] = [];
 
-    .sort((a, b) => b.time - a.time) // новые сверху
-    .slice(0, limit);
-}
+  for (const d of data.data ?? []) {
+    if (d.event !== "buy" || d.market_hash_name !== name) continue;
+    const key = `${d.time}_${d.paid ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(d);
+  }
+
+  return result.sort((a, b) => b.time - a.time).slice(0, limit);
+};
 
 router.get("/cases/avg-buy-price", async (req, res) => {
   const name = String(req.query.name ?? "").trim();
@@ -131,16 +154,15 @@ router.get("/cases/avg-buy-price", async (req, res) => {
       return res.json({ avgPrice: null, salesCount: 0 });
     }
 
-    // paid приходит в копейках → переводим в рубли
     const prices = purchases.map((p) => Number(p.paid ?? 0) / 100);
-
     const avg = prices.reduce((a, b) => a + b, 0) / prices.length;
+
     res.json({
       avgPrice: Math.round(avg * 100) / 100,
       salesCount: prices.length,
       minPrice: Math.round(Math.min(...prices) * 100) / 100,
       maxPrice: Math.round(Math.max(...prices) * 100) / 100,
-      prices, // ← для проверки
+      prices,
     });
   } catch (e: any) {
     res.status(502).json({ error: e?.message ?? String(e) });
@@ -160,7 +182,7 @@ router.get("/cases/prices", async (req, res) => {
     names.map(async (hashName) => {
       const lowest = await getSteamPrice(hashName, currency).catch(() => null);
 
-      let book: { buys: any[]; sells: any[] } | null = null;
+      let book: OrderBook | null = null;
       let bookError: string | null = null;
 
       if (withBook) {
@@ -184,18 +206,16 @@ router.get("/cases/prices", async (req, res) => {
   res.json({ items });
 });
 
-// ——— резолв кастомного адреса профиля в SteamID64
-async function resolveSteamId(vanity: string): Promise<string | null> {
+const resolveSteamId = async (vanity: string): Promise<string | null> => {
   const url = `https://api.steampowered.com/ISteamUser/ResolveVanityURL/v0001/?key=${STEAM_API_KEY}&vanityurl=${encodeURIComponent(vanity)}`;
   const r = await fetch(url);
   if (!r.ok) return null;
   const data = await r.json();
   return data?.response?.steamid ?? null;
-}
+};
 
-router.get("/cases/inventory-counts", async (req, res) => {
+router.get("/cases/inventory-counts", async (_req, res) => {
   try {
-    // приоритет: прямой ID из env, иначе ванити-имя + резолв через STEAM_API_KEY
     let steamId = STEAM_ID64;
 
     if (!steamId) {
@@ -208,13 +228,12 @@ router.get("/cases/inventory-counts", async (req, res) => {
 
       steamId = (await resolveSteamId(STEAM_VANITY)) ?? "";
       if (!steamId) {
-        return res.status(404).json({
-          error: `профиль по имени "${STEAM_VANITY}" не найден`,
-        });
+        return res
+          .status(404)
+          .json({ error: `профиль по имени "${STEAM_VANITY}" не найден` });
       }
     }
 
-    // кука из подключённой сессии (расширение шлёт её в /api/steam/session)
     const steamLoginSecure = getSteamSession(steamId);
 
     const url = `https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=2000`;
@@ -239,7 +258,6 @@ router.get("/cases/inventory-counts", async (req, res) => {
     if (!Array.isArray(data.assets) || !Array.isArray(data.descriptions))
       return res.json({ counts: {} });
 
-    // asset ссылается на description по classid+instanceid
     const descByName = new Map<string, string>();
     for (const d of data.descriptions as {
       classid: string;

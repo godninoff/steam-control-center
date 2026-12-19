@@ -18,7 +18,7 @@ import { historyColumns } from "./helpers/table-config";
 import type { ScannerSettings } from "./model/scanner-types";
 import { ScannerFilters } from "./components/scanner/ScannerFilters";
 import { MarketTab } from "./components/market/MarketTab";
-import CasesPage from "./components/CasesPage";
+import CasesPage from "./components/cases/CasesPage";
 
 import { LotsTable } from "./components/LotsTable";
 import AutobuyPage from "./components/AutobuyPage";
