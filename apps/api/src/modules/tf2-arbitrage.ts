@@ -3,8 +3,10 @@ import { getRefRate } from "./tf2-ref-rate";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0 Safari/537.36";
-const MIN_PRICE_RUB = 2.5;
+// const MIN_PRICE_RUB = 2.5;
 const BP_CACHE_TTL_MS = 10 * 60 * 1000;
+const BP_FAIL_CACHE_TTL_MS = 60 * 1000;
+const BP_MIN_INTERVAL_MS = 2000;
 const SERIES_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type Tf2Tool = {
@@ -23,6 +25,15 @@ const toolsCache = new Map<
 const TOOLS_CACHE_TTL_MS = 60 * 1000;
 
 let seriesCache: { map: Map<string, number>; at: number } | null = null;
+
+let lastBpCallAt = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const bpThrottle = async () => {
+  const wait = lastBpCallAt + BP_MIN_INTERVAL_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  lastBpCallAt = Date.now();
+};
 
 interface SteamActionQuery {
   appid: number;
@@ -163,7 +174,9 @@ export const fetchTf2Tools = async (
       const icon = it.asset_description?.icon_url ?? null;
       const listings = it.cSellOrders ?? 0;
 
-      if (!name || price <= 0 || price < MIN_PRICE_RUB) return null;
+      // if (!name || price <= 0 || price < MIN_PRICE_RUB) return null;
+      if (!name || price <= 0) return null;
+
       if (/\([^()]+\)$/.test(name)) return null;
 
       return {
@@ -237,8 +250,9 @@ export const getBpBuyRef = async (name: string): Promise<number | null> => {
   }
 
   const cached = bpCache.get(bpName);
-  if (cached && Date.now() - cached.at < BP_CACHE_TTL_MS) {
-    return cached.value;
+  if (cached) {
+    const ttl = cached.value === null ? BP_FAIL_CACHE_TTL_MS : BP_CACHE_TTL_MS;
+    if (Date.now() - cached.at < ttl) return cached.value;
   }
 
   const rate = await getRefRate();
@@ -252,30 +266,53 @@ export const getBpBuyRef = async (name: string): Promise<number | null> => {
         (l.currencies.metal ?? 0)
       : (l.price ?? 0);
 
+  const url =
+    `https://backpack.tf/api/classifieds/listings/snapshot` +
+    `?appid=440&intent=buy&sku=${encodeURIComponent(bpName)}` +
+    `&token=${encodeURIComponent(process.env.BP_TOKEN ?? "")}`;
+
   try {
-    const res = await fetch(
-      `https://backpack.tf/api/classifieds/listings/snapshot?appid=440&sku=${encodeURIComponent(bpName)}&intent=buy`,
-      {
-        headers: {
-          "X-Auth-Token": process.env.BP_TOKEN ?? "",
-        },
-      },
-    );
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await bpThrottle();
 
-    let max: number | null = null;
+      const res = await fetch(url, { headers: { "User-Agent": UA } });
 
-    if (res.ok) {
+      if (res.status === 429) {
+        await sleep(5000 * (attempt + 1));
+        continue;
+      }
+
+      if (!res.ok) {
+        console.error(
+          `bptf snapshot ${res.status} для "${bpName}": ${await res.text()}`,
+        );
+        throw new Error(`bptf snapshot: status=${res.status}`);
+      }
+
       const data = (await res.json()) as { listings?: BpListing[] };
-      for (const l of data.listings ?? []) {
+
+      if (!Array.isArray(data.listings)) {
+        console.warn(
+          `bptf: нет listings для "${bpName}" — имя не совпадает с бптф`,
+        );
+        bpCache.set(bpName, { value: null, at: Date.now() });
+        return null;
+      }
+
+      let max: number | null = null;
+      for (const l of data.listings) {
         if (l.intent !== "buy") continue;
         const ref = toRef(l);
         if (ref > 0 && (max === null || ref > max)) max = ref;
       }
+
+      bpCache.set(bpName, { value: max, at: Date.now() });
+      return max;
     }
 
-    bpCache.set(bpName, { value: max, at: Date.now() });
-    return max;
-  } catch {
+    throw new Error("bptf snapshot: не дождались после 429");
+  } catch (e) {
+    console.error(`bptf ${bpName}:`, e);
     return null;
   }
 };

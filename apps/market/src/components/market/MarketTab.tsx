@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type MarketItem = {
   marketHashName: string;
@@ -14,6 +14,20 @@ type SteamSellOrder = { price: number; quantity: number };
 const API = "http://localhost:4000";
 
 const PAGE_SIZE = 50;
+const STEAM_FEE_DIVISOR = 1.15;
+const STEAM_FEE_MIN_RUB = 0.83;
+
+const steamNet = (price: number): number => {
+  let net = price / STEAM_FEE_DIVISOR;
+
+  for (let i = 0; i < 3; i++) {
+    const steamFee = Math.max(Math.floor(net * 5) / 100, STEAM_FEE_MIN_RUB);
+    const gameFee = Math.max(Math.floor(net * 10) / 100, STEAM_FEE_MIN_RUB);
+    net = price - steamFee - gameFee;
+  }
+
+  return Math.max(0, net);
+};
 
 const Spinner = ({ className = "" }: { className?: string }) => (
   <div
@@ -35,6 +49,57 @@ const CardLoader = () => (
     <Spinner className="h-4 w-4" />
   </div>
 );
+
+const SellOrderRow = ({
+  order,
+  marketPriceRub,
+  index,
+}: {
+  order: SteamSellOrder;
+  marketPriceRub: number;
+  index: number;
+}) => {
+  const diff = marketPriceRub - order.price;
+  const net = steamNet(order.price);
+  const netPercent =
+    marketPriceRub > 0 ? ((net - marketPriceRub) / marketPriceRub) * 100 : null;
+  const percent = marketPriceRub > 0 ? (diff / marketPriceRub) * 100 : null;
+
+  return (
+    <div>
+      {index + 1}.{" "}
+      <span
+        className="font-semibold"
+        style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
+      >
+        {order.price.toLocaleString("ru-RU")} ₽
+      </span>
+      <span className="ml-1 font-normal opacity-60">× {order.quantity}</span>
+      {percent != null && (
+        <span
+          className="ml-1 text-sm font-normal"
+          style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
+        >
+          ({diff > 0 ? "+" : ""}
+          {percent.toFixed(2)}%)
+        </span>
+      )}
+      {netPercent != null && (
+        <span
+          className="ml-1 text-sm font-normal"
+          style={
+            netPercent > 20
+              ? { color: "#22c550", fontWeight: 600 }
+              : { opacity: 0.6 }
+          }
+        >
+          ({netPercent > 0 ? "+" : ""}
+          {netPercent.toFixed(2)}%)
+        </span>
+      )}
+    </div>
+  );
+};
 
 export const MarketTab = () => {
   const [minPrice, setMinPrice] = useState("");
@@ -180,6 +245,19 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
   const [sellLoading, setSellLoading] = useState(false);
   const [showAllOrders, setShowAllOrders] = useState(false);
 
+  const sellRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showAllOrders) return;
+    const onDoc = (e: MouseEvent) => {
+      if (sellRef.current && !sellRef.current.contains(e.target as Node)) {
+        setShowAllOrders(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [showAllOrders]);
+
   const loadSteamData = () => {
     setLoading(true);
 
@@ -312,56 +390,41 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
         </button>
       ) : (
         sellData.length > 0 && (
-          <div className="mt-1 text-sm">
+          <div ref={sellRef} className="relative mt-1 text-sm">
             <div className="opacity-60">Автобай (покупка на Стиме):</div>
-            {sellData
-              .slice(0, showAllOrders ? sellData.length : 5)
-              .map((order, index) => {
-                const diff = item.marketPriceRub - order.price;
-                const percent =
-                  item.marketPriceRub > 0
-                    ? (diff / item.marketPriceRub) * 100
-                    : null;
 
-                return (
-                  <div key={index}>
-                    {index + 1}.{" "}
-                    <span
-                      className="font-semibold"
-                      style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
-                    >
-                      {order.price.toLocaleString("ru-RU")} ₽
-                    </span>
-                    <span className="ml-1 font-normal opacity-60">
-                      × {order.quantity}
-                    </span>
-                    {percent != null && (
-                      <span
-                        className="ml-1 text-sm font-normal opacity-60"
-                        style={
-                          percent <= -33
-                            ? { color: "#22c550", opacity: 1 }
-                            : undefined
-                        }
-                      >
-                        ({diff > 0 ? "+" : ""}
-                        {percent.toFixed(2)}%)
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+            {sellData.slice(0, 5).map((order, index) => (
+              <SellOrderRow
+                key={index}
+                order={order}
+                marketPriceRub={item.marketPriceRub}
+                index={index}
+              />
+            ))}
 
-            {sellData.length > 5 && (
+            {sellData.length > 5 && !showAllOrders && (
               <button
                 type="button"
-                onClick={() => setShowAllOrders((prev) => !prev)}
+                onClick={() => setShowAllOrders(true)}
                 className="mt-1 cursor-pointer text-xs text-violet-400 hover:text-violet-300"
               >
-                {showAllOrders
-                  ? "Свернуть ▲"
-                  : `Показать ещё ${Math.min(20, sellData.length) - 5} ▼`}
+                Показать ещё {Math.min(20, sellData.length) - 5} ▼
               </button>
+            )}
+
+            {sellData.length > 5 && showAllOrders && (
+              <div className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-slate-700 bg-slate-900 p-2 shadow-xl">
+                {sellData
+                  .slice(5, Math.min(20, sellData.length))
+                  .map((order, i) => (
+                    <SellOrderRow
+                      key={i}
+                      order={order}
+                      marketPriceRub={item.marketPriceRub}
+                      index={i + 5}
+                    />
+                  ))}
+              </div>
             )}
           </div>
         )
@@ -370,17 +433,29 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
       <div className="mt-2 flex gap-3 text-sm">
         <button
           type="button"
-          onClick={() =>
+          onClick={() => {
+            const wear = [
+              ["Factory New", "WearCategory0"],
+              ["Minimal Wear", "WearCategory1"],
+              ["Field-Tested", "WearCategory2"],
+              ["Well-Worn", "WearCategory3"],
+              ["Battle-Scarred", "WearCategory4"],
+            ].find(([label]) => item.marketHashName.includes(label));
+
+            const params = new URLSearchParams({ appid: "730" });
+            if (wear) params.set("category_Exterior", wear[1]);
+
             window.open(
-              `https://steamcommunity.com/market/listings/730/${encodeURIComponent(item.marketHashName)}`,
+              `https://steamcommunity.com/market/listings/730/${encodeURIComponent(item.marketHashName)}?${params}`,
               "_blank",
               "noopener,noreferrer",
-            )
-          }
+            );
+          }}
           className="cursor-pointer text-emerald-400 hover:underline"
         >
           Steam
         </button>
+
         <button
           type="button"
           onClick={() => {

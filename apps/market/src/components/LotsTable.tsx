@@ -33,6 +33,9 @@ const TABLE_HEAD =
   "border-b border-slate-800 bg-slate-900/60 text-xs uppercase text-slate-500";
 const NUM = "tabular-nums";
 const MUTED = "text-slate-600";
+const MARKET_FEE = 0.95;
+
+const netPrice = (price: number) => price * MARKET_FEE;
 
 const ALIGN: Record<NonNullable<ColumnDef["align"]>, string> = {
   right: "text-right",
@@ -117,11 +120,11 @@ const PurchaseCell = ({ purchases, mine, market }: PurchaseCellProps) => {
           <span
             className={`ml-2 text-xs font-semibold ${marginClass(mine, price)}`}
           >
-            {marginPct(mine, price)}
+            {marginPct(netPrice(mine), price)}
           </span>
           {market != null && (
             <span className={`ml-1.5 text-xs ${marginClass(market, price)}`}>
-              {marginPct(market, price)}
+              {marginPct(netPrice(market), price)}
             </span>
           )}
         </span>
@@ -519,7 +522,7 @@ export const LotsTable = () => {
                                     price,
                                   )}`}
                                 >
-                                  {marginPct(lot.price, price)}
+                                  {marginPct(netPrice(lot.price), price)}
                                 </span>
                               </span>
                             ))}
