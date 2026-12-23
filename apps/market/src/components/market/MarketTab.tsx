@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ItemImage from "./ItemImage";
 
 type MarketItem = {
   marketHashName: string;
@@ -280,9 +281,6 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
       .finally(() => setSellLoading(false));
   };
 
-  const marketImage = `https://cdn.csgo.com/item/${encodeURI(item.marketHashName).replaceAll("%20", "+")}/150.png`;
-  const finalImage = item.imageUrl ?? marketImage;
-
   const profit =
     steamData?.buyOrderRub != null
       ? item.marketPriceRub - steamData.buyOrderRub
@@ -299,14 +297,7 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
         <div className="absolute top-2 right-2 text-xs">📈 {item.sales7d}</div>
       )}
 
-      {finalImage && (
-        <img
-          src={finalImage}
-          alt={item.marketHashName}
-          loading="lazy"
-          className="mb-2 h-32 w-full object-contain"
-        />
-      )}
+      <ItemImage item={item} />
 
       <div className="mb-1 min-h-10 wrap-break-word font-semibold leading-snug">
         {item.marketHashName}

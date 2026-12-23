@@ -305,6 +305,21 @@ const Tf2Card = ({
               })}
             </span>
           )}
+          {sellData?.[0] != null &&
+            bpCost != null &&
+            bpCost > sellData[0].price && (
+              <span
+                className="ml-1 text-sm font-semibold"
+                style={{ color: "#22c550" }}
+              >
+                (+
+                {(
+                  ((bpCost - sellData[0].price) / sellData[0].price) *
+                  100
+                ).toFixed(2)}
+                %)
+              </span>
+            )}
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  getItemImageBatch,
   getMarketCsgoPrices,
   getSales7dBatch,
 } from "../services/market-csgo-client";
@@ -239,6 +240,14 @@ router.get("/market-items", async (req, res) => {
     );
 
     const page = rows.slice(offset, offset + limit);
+
+    const images = await getItemImageBatch(page.map((r) => r.marketHashName));
+
+    for (const row of page) {
+      const img = images.get(row.marketHashName);
+
+      if (img) row.imageUrl = img;
+    }
 
     res.json({
       total,

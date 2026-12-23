@@ -1,3 +1,7 @@
+import dotenv from "dotenv";
+
+dotenv.config();
+
 const CURRENCY = "RUB";
 
 const PRICES_URL = `https://market.csgo.com/api/v2/prices/${CURRENCY}.json`;
@@ -239,6 +243,50 @@ export const getSales7dBatch = async (
       while (cursor < names.length) {
         const name = names[cursor++];
         result.set(name, await getSales7d(name));
+      }
+    },
+  );
+
+  await Promise.all(workers);
+
+  return result;
+};
+
+const getItemImage = async (name: string): Promise<string | null> => {
+  const MARKET_KEY = process.env.MARKET_API_KEY ?? "";
+  if (!MARKET_KEY) return null;
+
+  try {
+    const data = await fetchJson(
+      `https://market.csgo.com/api/v2/search-item-by-hash-name-specific` +
+        `?key=${MARKET_KEY}&hash_name=${encodeURIComponent(name)}`,
+      1,
+    );
+
+    const items: any[] = data?.data ?? [];
+    const cls = items[0]?.class;
+
+    if (typeof cls !== "string" && typeof cls !== "number") return null;
+
+    return `https://community.cloudflare.steamstatic.com/economy/image/class/730/${cls}/150fx150f`;
+  } catch {
+    return null;
+  }
+};
+
+export const getItemImageBatch = async (
+  names: string[],
+  concurrency = 3,
+): Promise<Map<string, string | null>> => {
+  const result = new Map<string, string | null>();
+  let cursor = 0;
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, names.length) },
+    async () => {
+      while (cursor < names.length) {
+        const name = names[cursor++];
+        result.set(name, await getItemImage(name));
       }
     },
   );
