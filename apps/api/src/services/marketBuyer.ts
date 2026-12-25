@@ -9,6 +9,10 @@ const DB_FILE = path.join(process.cwd(), "buyer-state.json");
 
 const MARKET_API_KEY = process.env.MARKET_API_KEY ?? "";
 const POLL_INTERVAL_MS = Number(process.env.BUYER_POLL_MS ?? 15000);
+const RECONCILE_INTERVAL_MS = Number(process.env.BUYER_RECONCILE_MS ?? 30000);
+const PENDING_TTL_MS = Number(
+  process.env.BUYER_PENDING_TTL_MS ?? 2 * 60 * 60 * 1000,
+);
 
 export type WatchItem = {
   hashName: string;
@@ -30,9 +34,17 @@ export type BuyLogEntry = {
   message?: string;
 };
 
+type PendingBuy = {
+  orderId: number;
+  hashName: string;
+  priceRub: number;
+  placedAt: number;
+};
+
 const items = new Map<string, WatchItem>();
 const logs: BuyLogEntry[] = [];
 const seenLots = new Set<string>();
+const pendingBuys: PendingBuy[] = [];
 let running = false;
 let balanceRub: number | null = null;
 
@@ -82,13 +94,79 @@ const buyLot = async (lotId: number, priceKop: number, hashName: string) => {
     ok: Boolean(data.success),
     error: (data.error as string) ?? null,
     newBalance: data.money != null ? Number(data.money) : null,
+    orderId: data.id != null ? Number(data.id) : null,
   };
+};
+
+const fetchTrades = async (): Promise<
+  { ui_id: number; ui_status: number }[]
+> => {
+  const res = await fetch(
+    `https://market.csgo.com/api/v2/trades?key=${MARKET_API_KEY}`,
+  );
+  if (!res.ok) throw new Error(`trades HTTP ${res.status}`);
+  const data = await res.json().catch(() => ({}));
+  const arr = Array.isArray(data)
+    ? data
+    : Array.isArray(data.buy)
+      ? data.buy
+      : Array.isArray(data.trades)
+        ? data.trades
+        : [];
+  return arr
+    .filter((t: any) => t?.ui_id != null)
+    .map((t: any) => ({
+      ui_id: Number(t.ui_id),
+      ui_status: Number(t.ui_status ?? 0),
+    }));
+};
+
+const reconcileTrades = async () => {
+  if (!pendingBuys.length) return;
+
+  try {
+    const trades = await fetchTrades();
+
+    for (const t of trades) {
+      const idx = pendingBuys.findIndex((p) => p.orderId === t.ui_id);
+      if (idx === -1) continue;
+
+      if (t.ui_status === 4) {
+        const task = items.get(pendingBuys[idx].hashName);
+        if (task) task.bought += 1;
+        pendingBuys.splice(idx, 1);
+        saveState();
+      }
+    }
+
+    for (let i = pendingBuys.length - 1; i >= 0; i--) {
+      const p = pendingBuys[i];
+      const stillTracked = trades.some((t) => t.ui_id === p.orderId);
+      if (!stillTracked && Date.now() - p.placedAt > PENDING_TTL_MS) {
+        logs.unshift({
+          time: Date.now(),
+          hashName: p.hashName,
+          lotId: 0,
+          priceRub: p.priceRub,
+          ok: false,
+          message: "сделка просрочена, предмет не передан",
+        });
+        pendingBuys.splice(i, 1);
+        saveState();
+      }
+    }
+  } catch (e: any) {
+    console.error("trades reconcile failed:", e?.message ?? e);
+  }
 };
 
 const pollItem = async (item: WatchItem) => {
   if (item.paused) return;
 
-  const remaining = item.count - item.bought;
+  const remaining =
+    item.count -
+    item.bought -
+    pendingBuys.filter((p) => p.hashName === item.hashName).length;
   if (remaining <= 0) return;
 
   const lots = await searchLots(item.hashName);
@@ -133,11 +211,16 @@ const pollItem = async (item: WatchItem) => {
       message: r.error ?? undefined,
     });
 
-    if (r.ok) {
-      item.bought += 1;
+    if (r.ok && r.orderId != null) {
+      pendingBuys.push({
+        orderId: r.orderId,
+        hashName: item.hashName,
+        priceRub: lot.price / 100,
+        placedAt: Date.now(),
+      });
       saveState();
     }
-    if (item.bought >= item.count) break;
+    if (remaining <= 1) break;
     await sleep(1200);
   }
 };
@@ -165,6 +248,12 @@ const startAlwaysPollAlarms = () => {
   setInterval(async () => {
     await pollAlarms();
   }, POLL_INTERVAL_MS);
+};
+
+const startReconcile = () => {
+  setInterval(async () => {
+    await reconcileTrades();
+  }, RECONCILE_INTERVAL_MS);
 };
 
 const loop = async () => {
@@ -218,21 +307,36 @@ const addItem = (w: {
 
 const removeItem = (hashName: string) => {
   items.delete(hashName);
+  pendingBuys
+    .map((p, i) => (p.hashName === hashName ? i : -1))
+    .filter((i) => i >= 0)
+    .forEach((i) => pendingBuys.splice(i, 1));
   saveState();
 };
 
 const updateItem = (
   hashName: string,
-  patch: { maxPriceRub?: number; count?: number; paused?: boolean },
+  patch: {
+    maxPriceRub?: number;
+    count?: number;
+    paused?: boolean;
+    reset?: boolean;
+  },
 ) => {
   const it = items.get(hashName);
   if (!it) return false;
+
+  if (patch.reset && patch.count != null && patch.count >= 1) {
+    it.count = patch.count;
+    it.bought = 0;
+  } else if (patch.count != null && patch.count >= 1) {
+    it.count = patch.count;
+  }
+
   if (patch.maxPriceRub != null && patch.maxPriceRub > 0) {
     it.maxPriceRub = patch.maxPriceRub;
   }
-  if (patch.count != null && patch.count >= 1) {
-    it.count = patch.count;
-  }
+
   if (patch.paused != null) {
     it.paused = patch.paused;
   }
@@ -243,7 +347,10 @@ const updateItem = (
 const getStatus = () => ({
   running,
   balanceRub,
-  items: [...items.values()],
+  items: [...items.values()].map((i) => ({
+    ...i,
+    pending: pendingBuys.filter((p) => p.hashName === i.hashName).length,
+  })),
   logs: logs.slice(0, 50),
 });
 
@@ -253,6 +360,7 @@ const saveState = () => {
       DB_FILE,
       JSON.stringify({
         items: [...items.values()],
+        pendingBuys,
       }),
       "utf-8",
     );
@@ -269,6 +377,16 @@ const loadState = () => {
     for (const it of parsed.items ?? []) {
       items.set(it.hashName, { paused: false, ...it });
     }
+    for (const p of parsed.pendingBuys ?? []) {
+      if (p?.orderId != null && p?.hashName && items.has(p.hashName)) {
+        pendingBuys.push({
+          orderId: Number(p.orderId),
+          hashName: String(p.hashName),
+          priceRub: Number(p.priceRub ?? 0),
+          placedAt: Number(p.placedAt ?? Date.now()),
+        });
+      }
+    }
     console.log(`buyer: loaded ${items.size} items from disk`);
   } catch (e) {
     console.error("load buyer state failed:", e);
@@ -277,5 +395,6 @@ const loadState = () => {
 
 loadState();
 startAlwaysPollAlarms();
+startReconcile();
 
 export { startBuyer, stopBuyer, addItem, removeItem, updateItem, getStatus };

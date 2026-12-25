@@ -43,6 +43,7 @@ const OrderList = ({ rows, buyPrice, symbol, toDisplay }: OrderListProps) => {
       {rows.map((o, i) => {
         const priceRub = parsePrice(o.price) ?? 0;
         const net = priceRub / 1.15;
+        const netDisplay = toDisplay(net);
         const colored = buyPrice != null ? fmtPct(pct(net, buyPrice)) : null;
 
         return (
@@ -53,7 +54,7 @@ const OrderList = ({ rows, buyPrice, symbol, toDisplay }: OrderListProps) => {
             <span className="book-qty">× {o.quantity}</span>
             {colored && (
               <span className="book-net" style={{ color: colored.color }}>
-                → {net.toFixed(2)} ₽ ({colored.text})
+                → {netDisplay.toFixed(2)} {symbol} ({colored.text})
               </span>
             )}
           </div>
@@ -73,13 +74,24 @@ const CasesPage = () => {
   const [currency, setCurrency] = useState(
     () => localStorage.getItem("cur") ?? "5",
   );
-  const [rate, setRate] = useState(() => localStorage.getItem("rate") ?? "2");
+  const [rate, setRate] = useState("1");
 
   const rateNum = Number.parseFloat(rate) || 1;
   const isUah = currency === "18";
   const symbol = isUah ? "₴" : "₽";
   const toRub = (n: number): number => (isUah ? n * rateNum : n);
   const toDisplay = (n: number): number => (isUah ? n / rateNum : n);
+
+  useEffect(() => {
+    if (!isUah) return;
+    fetch("https://www.cbr-xml-daily.ru/daily_json.js")
+      .then((r) => r.json())
+      .then((data) => {
+        const uah = data.Valute?.UAH;
+        if (uah?.Value && uah.Nominal) setRate(String(uah.Value / uah.Nominal));
+      })
+      .catch(() => {});
+  }, [isUah]);
 
   const refreshBuyPrices = async () => {
     const invRes = await fetch(`${API}/api/cases/inventory-counts`);
@@ -267,7 +279,7 @@ const CasesPage = () => {
                             {netRub != null && (
                               <span className="steam-net">
                                 {" "}
-                                ({netRub.toFixed(2)} ₽)
+                                ({toDisplay(netRub).toFixed(2)} {symbol})
                               </span>
                             )}
                           </span>

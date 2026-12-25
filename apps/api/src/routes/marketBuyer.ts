@@ -55,7 +55,12 @@ router.patch("/buyer/items/:hashName", (req, res) => {
     maxPriceRub?: number;
     count?: number;
     paused?: boolean;
+    reset?: boolean;
   } = {};
+
+  if (req.body?.reset === true) {
+    patch.reset = true;
+  }
 
   if (req.body?.maxPriceRub != null) {
     const price = Number(req.body.maxPriceRub);
