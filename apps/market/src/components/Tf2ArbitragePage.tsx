@@ -420,33 +420,14 @@ const Tf2Card = ({
         <button
           type="button"
           onClick={() => {
-            const m = item.marketHashName.match(/\sSeries\s#(\d+)$/i);
-            let name = item.marketHashName.replace(
-              /^(?:Professional |Specialized )?Killstreak (?!Kit|Faber)/,
-              "",
+            const base = item.marketHashName
+              .replace(/\sSeries\s#\d+$/i, "")
+              .replace(/^The\s+/, "");
+            window.open(
+              `https://backpack.tf/classifieds?item=${encodeURIComponent(base)}`,
+              "_blank",
+              "noopener,noreferrer",
             );
-            let quality = "Unique";
-            for (const q of [
-              "Unusual",
-              "Strange",
-              "Genuine",
-              "Vintage",
-              "Haunted",
-              "Collector's",
-            ]) {
-              if (name.startsWith(`${q} `)) {
-                quality = q;
-                name = name.slice(q.length + 1);
-                break;
-              }
-            }
-            const url = m
-              ? `https://backpack.tf/stats/${quality}/${encodeURIComponent(
-                  name.slice(0, name.length - m[0].length),
-                )}/Tradable/Craftable/${m[1]}`
-              : `https://backpack.tf/stats/${quality}/${encodeURIComponent(name)}/Tradable/Craftable`;
-
-            window.open(url, "_blank", "noopener,noreferrer");
           }}
           className="cursor-pointer text-emerald-400 hover:underline"
         >
