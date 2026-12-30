@@ -1,22 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ItemImage from "./ItemImage";
-
-type MarketItem = {
-  marketHashName: string;
-  imageUrl: string | null;
-  steamPriceUah: number | null;
-  marketPriceRub: number;
-  marketBuyOrderRub: number | null;
-  sales7d: number | null;
-};
-
-type SteamSellOrder = { price: number; quantity: number };
-
+import { ItemAnalytics, MarketItem, SteamSellOrder } from "../../model/types";
+import { MarketDetail } from "./MarketDetail";
+import { useRates } from "../../lib/currency";
 const API = "http://localhost:4000";
 
 const PAGE_SIZE = 50;
 const STEAM_FEE_DIVISOR = 1.15;
 const STEAM_FEE_MIN_RUB = 0.83;
+const STEAM_ID = "76561198010948615";
 
 const steamNet = (price: number): number => {
   let net = price / STEAM_FEE_DIVISOR;
@@ -51,17 +43,121 @@ const CardLoader = () => (
   </div>
 );
 
+const Sparkline = ({
+  a,
+  b,
+  className = "h-9 w-full",
+}: {
+  a: number[];
+  b: number[];
+  className?: string;
+}) => {
+  const all = [...a, ...b].filter((v) => v > 0);
+  if (all.length < 2) return null;
+
+  const min = Math.min(...all);
+  const max = Math.max(...all);
+  const span = max - min || 1;
+  const W = 200;
+  const H = 36;
+
+  const toPath = (arr: number[]) =>
+    arr
+      .map((v, i) => {
+        const x = (i / Math.max(arr.length - 1, 1)) * W;
+        const y = H - ((v - min) / span) * (H - 4) - 2;
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className={className}
+      preserveAspectRatio="none"
+    >
+      <path d={toPath(a)} fill="none" stroke="#22c55e" strokeWidth="1.5" />
+      <path d={toPath(b)} fill="none" stroke="#60a5fa" strokeWidth="1.5" />
+    </svg>
+  );
+};
+
+const ProfitBadge = ({
+  a,
+  item,
+  className = "absolute top-2 left-2",
+}: {
+  a?: ItemAnalytics;
+  item: MarketItem;
+  className?: string;
+}) => {
+  const steamRub = item.steamPriceRub ?? null;
+
+  const net = steamRub != null ? steamNet(steamRub) : null;
+  const min = a?.stats?.marketMin7d ?? null;
+  const roi =
+    net != null && min != null && min > 0 ? ((net - min) / min) * 100 : null;
+
+  if (!a) return null;
+
+  const pill = (label: string, pos: boolean) => (
+    <span
+      className="rounded-full  text-xs font-semibold"
+      style={{
+        background: pos ? "rgba(34,197,94,.15)" : "rgba(239,68,68,.15)",
+        color: pos ? "#22c55e" : "#ef4444",
+      }}
+    >
+      {label}
+    </span>
+  );
+
+  return (
+    <div className={`${className} group relative flex w-fit gap-1`}>
+      {a.profit == null ? (
+        <span
+          className="rounded-full text-xs font-semibold"
+          style={{ background: "rgba(148,163,184,.15)", color: "#94a3b8" }}
+        >
+          нет данных
+        </span>
+      ) : (
+        pill(
+          `${a.profit >= 0 ? "+" : ""}${a.profit.toFixed(1)}% · ${a.buyCount}/нед`,
+          a.profit >= 0,
+        )
+      )}
+
+      {roi != null &&
+        pill(`ROI ${roi >= 0 ? "+" : ""}${roi.toFixed(1)}%`, roi >= 0)}
+
+      <span className="invisible absolute top-full left-0 z-20 mt-1 w-72 rounded-lg border border-slate-700 bg-slate-900 p-3 text-xs font-normal leading-relaxed text-slate-300 opacity-0 shadow-xl transition-opacity group-hover:visible group-hover:opacity-100">
+        <b>Профит</b> — считается на бэкенде: медиана дневных цен Steam за 30
+        дней без комиссии, делённая на k-ю самую дешёвую покупку маркета за 7
+        дней (k = 5% от числа продаж).
+        <br />
+        <br />
+        <b>ROI</b> — считается на фронте: (Steam без комиссии − мин. продажа за
+        7 дней) ÷ мин. продажа × 100.
+      </span>
+    </div>
+  );
+};
+
 const SellOrderRow = ({
   order,
   marketPriceRub,
   index,
+  toRub,
 }: {
   order: SteamSellOrder;
   marketPriceRub: number;
   index: number;
+  toRub: (n: number) => number;
 }) => {
-  const diff = marketPriceRub - order.price;
-  const net = steamNet(order.price);
+  const rubPrice = toRub(order.price);
+  const diff = marketPriceRub - rubPrice;
+  const net = steamNet(rubPrice);
   const netPercent =
     marketPriceRub > 0 ? ((net - marketPriceRub) / marketPriceRub) * 100 : null;
   const percent = marketPriceRub > 0 ? (diff / marketPriceRub) * 100 : null;
@@ -73,7 +169,7 @@ const SellOrderRow = ({
         className="font-semibold"
         style={{ color: diff > 0 ? "#22c550" : "#ef4444" }}
       >
-        {order.price.toLocaleString("ru-RU")} ₽
+        {rubPrice.toLocaleString("ru-RU")} ₽
       </span>
       <span className="ml-1 font-normal opacity-60">× {order.quantity}</span>
       {percent != null && (
@@ -105,6 +201,8 @@ const SellOrderRow = ({
 export const MarketTab = () => {
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
+  const [selected, setSelected] = useState<MarketItem | null>(null);
+
   const [applied, setApplied] = useState<{ min: string; max: string } | null>(
     null,
   );
@@ -115,6 +213,37 @@ export const MarketTab = () => {
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [onlyCases, setOnlyCases] = useState(false);
+  const [analytics, setAnalytics] = useState<Record<string, ItemAnalytics>>({});
+  const [pendingAnalytics, setPendingAnalytics] = useState(false);
+
+  const toRub = (n: number) => n;
+
+  const refreshAnalytics = useCallback(async (names: string[]) => {
+    if (names.length === 0) return;
+
+    try {
+      const res = await fetch(`${API}/api/analytics-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ names, steamId: STEAM_ID }),
+      }).then((r) => r.json());
+
+      setAnalytics((prev) => ({ ...prev, ...res.items }));
+      setPendingAnalytics(Boolean(res.pending));
+    } catch {
+      setPendingAnalytics(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAnalytics) return;
+
+    const t = setInterval(() => {
+      refreshAnalytics(items.map((i) => i.marketHashName));
+    }, 15000);
+
+    return () => clearInterval(t);
+  }, [pendingAnalytics, items, refreshAnalytics]);
 
   const load = useCallback(
     async (
@@ -139,11 +268,14 @@ export const MarketTab = () => {
         setTotal(data.total);
         setOffset(from + data.items.length);
         setLoaded(true);
+
+        const names = data.items.map((i: MarketItem) => i.marketHashName);
+        void refreshAnalytics(names);
       } finally {
         setLoading(false);
       }
     },
-    [],
+    [refreshAnalytics],
   );
 
   const applyFilters = () => {
@@ -196,6 +328,7 @@ export const MarketTab = () => {
         </label>
 
         {loading && <Spinner className="h-5 w-5" />}
+        {pendingAnalytics && <Spinner className="h-5 w-5" />}
       </div>
 
       {loading && !loaded ? (
@@ -204,7 +337,13 @@ export const MarketTab = () => {
         <>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
             {visibleItems.map((item) => (
-              <MarketCard key={item.marketHashName} item={item} />
+              <MarketCard
+                key={item.marketHashName}
+                item={item}
+                analytics={analytics[item.marketHashName]}
+                onSelect={setSelected}
+                toRub={toRub}
+              />
             ))}
           </div>
 
@@ -231,11 +370,29 @@ export const MarketTab = () => {
           )}
         </>
       )}
+
+      {selected && (
+        <MarketDetail
+          item={selected}
+          analytics={analytics[selected.marketHashName]}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </div>
   );
 };
 
-const MarketCard = ({ item }: { item: MarketItem }) => {
+const MarketCard = ({
+  item,
+  analytics,
+  onSelect,
+  toRub,
+}: {
+  item: MarketItem;
+  analytics?: ItemAnalytics;
+  onSelect: (item: MarketItem) => void;
+  toRub: (n: number) => number;
+}) => {
   const [steamData, setSteamData] = useState<{
     buyOrderRub: number | null;
     buyOrders: number[];
@@ -292,7 +449,14 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
       : null;
 
   return (
-    <div className="relative rounded-lg border p-3">
+    <div
+      className="relative cursor-pointer rounded-lg border p-3 transition-colors hover:border-slate-500"
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("button, a")) return;
+        onSelect(item);
+      }}
+    >
+      <ProfitBadge a={analytics} item={item} />
       {item.sales7d != null && (
         <div className="absolute top-2 right-2 text-xs">📈 {item.sales7d}</div>
       )}
@@ -390,6 +554,7 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
                 order={order}
                 marketPriceRub={item.marketPriceRub}
                 index={index}
+                toRub={toRub}
               />
             ))}
 
@@ -413,6 +578,7 @@ const MarketCard = ({ item }: { item: MarketItem }) => {
                       order={order}
                       marketPriceRub={item.marketPriceRub}
                       index={i + 5}
+                      toRub={toRub}
                     />
                   ))}
               </div>

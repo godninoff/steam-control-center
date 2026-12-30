@@ -42,3 +42,31 @@ export type MarketSellListing = {
   marketAppId: string;
   marketHashName: string;
 };
+
+export type ItemAnalytics = {
+  profit: number | null;
+  buyCount: number;
+  stats: {
+    marketMin7d: number | null;
+    marketMedian30d: number | null;
+    steamMedian30d: number | null;
+    cheapSales7d: number[];
+  } | null;
+  sparkline: {
+    market: number[];
+    marketMin: number[];
+    steam: number[];
+    steamNet: number[];
+  };
+};
+
+export type MarketItem = {
+  marketHashName: string;
+  imageUrl: string | null;
+  steamPriceRub: number | null;
+  marketPriceRub: number;
+  marketBuyOrderRub: number | null;
+  sales7d: number | null;
+};
+
+export type SteamSellOrder = { price: number; quantity: number };

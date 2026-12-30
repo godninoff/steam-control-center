@@ -21,6 +21,19 @@ const RATE_ITEM = "Chroma 2 Case";
 let rateCache: { value: number; fetchedAt: number } | null = null;
 const RATE_TTL_MS = 60 * 60 * 1000;
 
+async function getSteamRate(): Promise<number | null> {
+  if (rateCache && Date.now() - rateCache.fetchedAt < RATE_TTL_MS) {
+    return rateCache.value;
+  }
+  const [rub, uah] = await Promise.all([
+    fetchSteamPrice(RATE_ITEM, "5"),
+    fetchSteamPrice(RATE_ITEM, "18"),
+  ]);
+  if (!rub || !uah) return rateCache?.value ?? null;
+  rateCache = { value: rub / uah, fetchedAt: Date.now() };
+  return rateCache.value;
+}
+
 async function fetchSteamPrice(
   hashName: string,
   currency: string,
@@ -187,9 +200,10 @@ router.get("/market-items", async (req, res) => {
         .json({ error: "minPrice/maxPrice must be numbers" });
     }
 
-    const [prices, catalog] = await Promise.all([
+    const [prices, catalog, rate] = await Promise.all([
       getMarketCsgoPrices(),
       getStoredSteamCatalog(appid),
+      getSteamRate(),
     ]);
 
     const steamByName = new Map(
@@ -200,6 +214,7 @@ router.get("/market-items", async (req, res) => {
       marketHashName: string;
       imageUrl: string | null;
       steamPriceUah: number | null;
+      steamPriceRub: number | null;
       marketPriceRub: number;
       marketBuyOrderRub: number | null;
       sales7d: number | null;
@@ -217,6 +232,8 @@ router.get("/market-items", async (req, res) => {
         marketHashName: name,
         imageUrl: steam?.imageUrl ?? null,
         steamPriceUah: steam?.sellPrice ?? null,
+        steamPriceRub:
+          steam?.sellPrice != null && rate ? steam.sellPrice * rate : null,
         marketPriceRub: market.priceRub,
         marketBuyOrderRub: market.buyOrderRub,
         sales7d: null,
