@@ -123,7 +123,9 @@ const PurchaseCell = ({ purchases, mine, market }: PurchaseCellProps) => {
             {marginPct(netPrice(mine), price)}
           </span>
           {market != null && (
-            <span className={`ml-1.5 text-xs ${marginClass(market, price)}`}>
+            <span
+              className={`ml-1.5 text-xs ${marginClass(netPrice(market), price)}`}
+            >
               {marginPct(netPrice(market), price)}
             </span>
           )}
