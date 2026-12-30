@@ -114,29 +114,71 @@ const getMyPurchases = async (
   name: string,
   limit: number,
 ): Promise<HistoryEntry[]> => {
-  const res = await fetch(
-    `https://market.csgo.com/api/v2/history?key=${MARKET_API_KEY}`,
-  );
-  if (!res.ok) throw new Error(`market.csgo HTTP ${res.status}`);
+  const fetchHistoryRange = async (
+    dateStart: number,
+    dateEnd: number,
+  ): Promise<HistoryEntry[]> => {
+    const params = new URLSearchParams({
+      key: MARKET_API_KEY,
+      date: String(dateStart),
+      date_end: String(dateEnd),
+    });
 
-  const data = (await res.json()) as {
-    success: boolean;
-    data?: HistoryEntry[];
+    const res = await fetch(`https://market.csgo.com/api/v2/history?${params}`);
+
+    if (!res.ok) {
+      throw new Error(`market.csgo HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as {
+      success: boolean;
+      data?: HistoryEntry[];
+    };
+
+    if (!data.success) {
+      throw new Error("market.csgo: success=false");
+    }
+
+    const history = (data.data ?? []).filter((d) => {
+      const time = Number(d.time);
+      return time >= dateStart && time <= dateEnd;
+    });
+
+    // Если достигнут лимит API, делим интервал пополам.
+    if (history.length >= 200 && dateEnd - dateStart > 1) {
+      const middle = Math.floor((dateStart + dateEnd) / 2);
+
+      const firstPart = await fetchHistoryRange(dateStart, middle);
+      const secondPart = await fetchHistoryRange(middle + 1, dateEnd);
+
+      return [...firstPart, ...secondPart];
+    }
+
+    return history;
   };
-  if (!data.success) throw new Error("market.csgo: success=false");
+
+  const history = await fetchHistoryRange(0, Math.floor(Date.now() / 1000));
 
   const seen = new Set<string>();
   const result: HistoryEntry[] = [];
 
-  for (const d of data.data ?? []) {
+  for (const d of history) {
     if (d.event !== "buy" || d.market_hash_name !== name) continue;
+
     const key = `${d.time}_${d.paid ?? ""}`;
+
     if (seen.has(key)) continue;
+
     seen.add(key);
     result.push(d);
   }
 
-  return result.sort((a, b) => b.time - a.time).slice(0, limit);
+  console.log(`[AVG PRICE] ${name}:`, {
+    historyRecords: history.length,
+    purchases: result.length,
+  });
+
+  return result.sort((a, b) => Number(b.time) - Number(a.time)).slice(0, limit);
 };
 
 router.get("/cases/avg-buy-price", async (req, res) => {
@@ -255,6 +297,7 @@ router.get("/cases/inventory-counts", async (_req, res) => {
     }
 
     const data = await r.json();
+
     if (!Array.isArray(data.assets) || !Array.isArray(data.descriptions))
       return res.json({ counts: {} });
 

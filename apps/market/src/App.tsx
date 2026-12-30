@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   getBuyOrders,
   getMarketHistory,
@@ -57,6 +57,9 @@ const formatPrice = (price: number) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(price);
+
+const MemoizedCasesPage = memo(CasesPage);
+const MemoizedTf2ArbitragePage = memo(Tf2ArbitragePage);
 
 const App = () => {
   const [history, setHistory] = useState<MarketHistoryItem[]>([]);
@@ -283,7 +286,9 @@ const App = () => {
         <LotsTable />
       </div>
 
-      {activeTab === "cases" && <CasesPage />}
+      <div className={activeTab === "cases" ? "block" : "hidden"}>
+        <MemoizedCasesPage />
+      </div>
       {activeTab === "priceAlarm" && <MarketCSMonitorPrices />}
 
       {activeTab === "scanner" && (
@@ -478,7 +483,9 @@ const App = () => {
       {activeTab === "buy" && (
         <BuyOrdersTable orders={filteredBuyOrders} steamId={steamId} />
       )}
-      {activeTab === "refRate" && <Tf2ArbitragePage />}
+      <div className={activeTab === "refRate" ? "block" : "hidden"}>
+        <MemoizedTf2ArbitragePage />
+      </div>
     </section>
   );
 };
